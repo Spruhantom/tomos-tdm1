@@ -245,19 +245,87 @@ fn scan_directory(path: &Path, kind: SessionKind) -> (Vec<Session>, Vec<String>)
     (sessions, warnings)
 }
 
-pub fn discover_sessions() -> (Vec<Session>, Vec<String>) {
-    let (mut sessions, mut warnings) = scan_directory(
-        Path::new("/usr/share/wayland-sessions"),
-        SessionKind::Wayland,
-    );
-    let (x11_sessions, x11_warnings) =
-        scan_directory(Path::new("/usr/share/xsessions"), SessionKind::X11);
+/// Where desktop sessions live when `XDG_DATA_DIRS` says nothing.
+pub const DEFAULT_DATA_DIRS: &[&str] = &["/usr/local/share", "/usr/share"];
+
+/// The XDG data directories, in priority order.
+///
+/// `XDG_DATA_DIRS` is a colon-separated list; when it is unset or empty the
+/// standard `/usr/local/share:/usr/share` applies.
+pub fn data_dirs_from(value: Option<&str>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = value
+        .unwrap_or("")
+        .split(':')
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    if dirs.is_empty() {
+        dirs = DEFAULT_DATA_DIRS.iter().map(PathBuf::from).collect();
+    }
+    dirs
+}
+
+/// Every `wayland-sessions` / `xsessions` directory to scan, in priority order.
+pub fn session_dirs(data_dirs: &[PathBuf], extra: &[PathBuf]) -> Vec<(PathBuf, SessionKind)> {
+    let mut found: Vec<(PathBuf, SessionKind)> = Vec::new();
+    for data_dir in data_dirs.iter().chain(extra.iter()) {
+        for (name, kind) in [
+            ("wayland-sessions", SessionKind::Wayland),
+            ("xsessions", SessionKind::X11),
+        ] {
+            let directory = data_dir.join(name);
+            if !found.iter().any(|(seen, _)| seen == &directory) {
+                found.push((directory, kind));
+            }
+        }
+    }
+    found
+}
+
+/// Every directory TDM searches, from the environment and `extra`.
+pub fn search_dirs(extra: &[PathBuf]) -> Vec<(PathBuf, SessionKind)> {
+    let data_dirs = data_dirs_from(std::env::var("XDG_DATA_DIRS").ok().as_deref());
+    session_dirs(&data_dirs, extra)
+}
+
+/// A desktop offered by two directories (say `/usr/local` and `/usr`) is listed
+/// once, from the higher-priority directory.
+fn dedupe(sessions: &mut Vec<Session>) {
+    let mut seen: Vec<(String, SessionKind)> = Vec::new();
+    sessions.retain(|session| {
+        let key = (session.desktop_id.clone(), session.kind);
+        if seen.contains(&key) {
+            false
+        } else {
+            seen.push(key);
+            true
+        }
+    });
+}
+
+/// Discover desktop sessions in the XDG data directories plus `extra`.
+pub fn discover_sessions(extra: &[PathBuf]) -> (Vec<Session>, Vec<String>) {
+    let mut sessions = Vec::new();
+    let mut x11_sessions = Vec::new();
+    let mut warnings = Vec::new();
+
+    for (directory, kind) in search_dirs(extra) {
+        let (found, mut directory_warnings) = scan_directory(&directory, kind);
+        warnings.append(&mut directory_warnings);
+        match kind {
+            SessionKind::Wayland => sessions.extend(found),
+            SessionKind::X11 => x11_sessions.extend(found),
+        }
+    }
+
     if !x11_sessions.is_empty() && !executable_exists("startx") {
         warnings.push("X11 sessions skipped: 'startx' (xinit) is not installed".to_owned());
     } else {
         sessions.extend(x11_sessions);
     }
-    warnings.extend(x11_warnings);
+
+    dedupe(&mut sessions);
     // Tom OS sessions first, then alphabetical.
     sessions.sort_by_key(|s| (!s.desktop_names.iter().any(|n| n == "TomOS"), s.name.to_lowercase()));
     (sessions, warnings)
@@ -265,15 +333,29 @@ pub fn discover_sessions() -> (Vec<Session>, Vec<String>) {
 
 /// Pick the preferred session: remembered name, then configured name, then
 /// the first (Tom OS sessions sort first).
-pub fn preferred_index(sessions: &[Session], remembered: Option<&str>, configured: Option<&str>) -> usize {
-    [remembered, configured]
-        .into_iter()
-        .flatten()
-        .find_map(|wanted| {
-            sessions
-                .iter()
-                .position(|s| s.name == wanted || s.desktop_id == wanted)
-        })
+/// Pick the session to preselect: remembered, then configured, then the first
+/// one that is not `avoid` — the desktop that just failed to start.
+pub fn preferred_index(
+    sessions: &[Session],
+    remembered: Option<&str>,
+    configured: Option<&str>,
+    avoid: Option<&str>,
+) -> usize {
+    let find = |wanted: &str| {
+        sessions
+            .iter()
+            .position(|s| s.name == wanted || s.desktop_id == wanted)
+    };
+    let avoided = avoid.and_then(find);
+    for wanted in [remembered, configured].into_iter().flatten() {
+        if let Some(index) = find(wanted) {
+            if Some(index) != avoided {
+                return index;
+            }
+        }
+    }
+    (0..sessions.len())
+        .find(|&index| Some(index) != avoided)
         .unwrap_or(0)
 }
 
@@ -372,9 +454,9 @@ mod tests {
             desktop_names: vec![],
         };
         let list = vec![mk("Tom OS", "tomos"), mk("Hyprland", "hyprland")];
-        assert_eq!(preferred_index(&list, Some("Hyprland"), Some("tomos")), 1);
-        assert_eq!(preferred_index(&list, Some("gone"), Some("hyprland")), 1);
-        assert_eq!(preferred_index(&list, None, None), 0);
+        assert_eq!(preferred_index(&list, Some("Hyprland"), Some("tomos"), None), 1);
+        assert_eq!(preferred_index(&list, Some("gone"), Some("hyprland"), None), 1);
+        assert_eq!(preferred_index(&list, None, None, None), 0);
     }
 
     #[test]
@@ -382,5 +464,78 @@ mod tests {
         let path = Path::new("/tmp/field-code.desktop");
         let input = "[Desktop Entry]\nName=Broken\nExec=desktop-session %f\n";
         assert!(parse_desktop_contents(input, path, SessionKind::X11).is_err());
+    }
+
+    fn wayland(name: &str, id: &str) -> Session {
+        Session {
+            name: name.into(),
+            exec: "x".into(),
+            command: vec!["x".into()],
+            kind: SessionKind::Wayland,
+            file: PathBuf::from("/x"),
+            desktop_id: id.into(),
+            desktop_names: vec![],
+        }
+    }
+
+    #[test]
+    fn searches_every_data_directory_in_priority_order() {
+        let dirs = session_dirs(
+            &[PathBuf::from("/a"), PathBuf::from("/b")],
+            &[PathBuf::from("/opt/share")],
+        );
+        assert_eq!(
+            dirs,
+            [
+                (PathBuf::from("/a/wayland-sessions"), SessionKind::Wayland),
+                (PathBuf::from("/a/xsessions"), SessionKind::X11),
+                (PathBuf::from("/b/wayland-sessions"), SessionKind::Wayland),
+                (PathBuf::from("/b/xsessions"), SessionKind::X11),
+                (PathBuf::from("/opt/share/wayland-sessions"), SessionKind::Wayland),
+                (PathBuf::from("/opt/share/xsessions"), SessionKind::X11),
+            ]
+        );
+    }
+
+    #[test]
+    fn falls_back_to_the_standard_data_directories() {
+        assert_eq!(
+            data_dirs_from(None),
+            [PathBuf::from("/usr/local/share"), PathBuf::from("/usr/share")]
+        );
+        let standard = vec![PathBuf::from("/usr/local/share"), PathBuf::from("/usr/share")];
+        assert_eq!(data_dirs_from(Some("")), standard);
+        assert_eq!(data_dirs_from(Some(":/usr/share::")), [PathBuf::from("/usr/share")]);
+        assert_eq!(data_dirs_from(Some("/opt/share:/usr/share")).len(), 2);
+    }
+
+    #[test]
+    fn never_scans_the_same_directory_twice() {
+        let twice = session_dirs(
+            &[PathBuf::from("/a"), PathBuf::from("/a")],
+            &[PathBuf::from("/a")],
+        );
+        assert_eq!(twice.len(), 2);
+    }
+
+    #[test]
+    fn lists_a_desktop_offered_by_two_directories_once() {
+        let mut sessions = vec![
+            wayland("Tom OS", "tomos"),
+            wayland("Tom OS (duplicate)", "tomos"),
+            wayland("Hyprland", "hyprland"),
+        ];
+        dedupe(&mut sessions);
+        let names: Vec<&str> = sessions.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Tom OS", "Hyprland"]);
+    }
+
+    #[test]
+    fn skips_the_desktop_that_just_failed() {
+        let list = vec![wayland("Tom OS", "tomos"), wayland("Hyprland", "hyprland")];
+        assert_eq!(preferred_index(&list, Some("Tom OS"), None, Some("Tom OS")), 1);
+        assert_eq!(preferred_index(&list, Some("Tom OS"), None, None), 0);
+        assert_eq!(preferred_index(&list, None, None, Some("hyprland")), 0);
+        assert_eq!(preferred_index(&list, None, None, Some("gone")), 0);
     }
 }

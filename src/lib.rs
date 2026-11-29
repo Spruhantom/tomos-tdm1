@@ -8,11 +8,13 @@
 //! * [`users`]   – human account discovery from `/etc/passwd`
 //! * [`state`]   – remembered last user and session
 //! * [`greetd`]  – the greetd JSON IPC protocol and login conversation
+//! * [`style`]   – scaling the theme CSS for HiDPI screens
 
 pub mod config;
 pub mod greetd;
 pub mod session;
 pub mod state;
+pub mod style;
 pub mod users;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

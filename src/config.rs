@@ -36,7 +36,56 @@ impl Theme {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How large the login screen is drawn.
+///
+/// `Auto` (the default) follows the monitor's scale factor, so a HiDPI laptop
+/// gets a login screen that is actually readable. A number is used as-is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Scale {
+    Auto,
+    Fixed(f64),
+}
+
+impl Scale {
+    pub const MIN: f64 = 0.75;
+    pub const MAX: f64 = 3.0;
+
+    pub fn parse(value: &str) -> Self {
+        let value = value.trim().trim_matches('"');
+        if value.is_empty() || value.eq_ignore_ascii_case("auto") {
+            return Self::Auto;
+        }
+        let number = value.trim_end_matches(|c| c == 'x' || c == 'X');
+        match number.parse::<f64>() {
+            Ok(factor) if factor.is_finite() => Self::Fixed(factor.clamp(Self::MIN, Self::MAX)),
+            _ => Self::Auto,
+        }
+    }
+
+    /// The factor to draw with, given what the display reports.
+    pub fn resolve(self, detected: f64) -> f64 {
+        match self {
+            Self::Auto => {
+                let detected = if detected.is_finite() && detected > 0.0 {
+                    detected
+                } else {
+                    1.0
+                };
+                detected.clamp(Self::MIN, Self::MAX)
+            }
+            Self::Fixed(factor) => factor.clamp(Self::MIN, Self::MAX),
+        }
+    }
+
+    pub fn describe(self) -> String {
+        match self {
+            Self::Auto => "auto".to_owned(),
+            Self::Fixed(factor) => format!("{factor}x"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub theme: Theme,
     pub background: Option<PathBuf>,
@@ -54,6 +103,10 @@ pub struct Config {
     pub show_power: bool,
     pub clock_format: String,
     pub date_format: String,
+    /// Size of the whole screen: `auto` follows the monitor, a number is fixed.
+    pub scale: Scale,
+    /// Extra data directories searched for desktop sessions, like `XDG_DATA_DIRS`.
+    pub session_dirs: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -73,6 +126,8 @@ impl Default for Config {
             show_power: true,
             clock_format: "%H:%M".to_owned(),
             date_format: "%A %e %B".to_owned(),
+            scale: Scale::Auto,
+            session_dirs: Vec::new(),
         }
     }
 }
@@ -115,6 +170,16 @@ impl Config {
                 "show_power" => config.show_power = parse_bool(value, config.show_power),
                 "clock_format" => config.clock_format = non_empty(value).unwrap_or(config.clock_format),
                 "date_format" => config.date_format = non_empty(value).unwrap_or(config.date_format),
+                "scale" => config.scale = Scale::parse(value),
+                "session_dirs" => {
+                    config.session_dirs = value
+                        .trim_matches('"')
+                        .split(':')
+                        .map(str::trim)
+                        .filter(|dir| !dir.is_empty())
+                        .map(PathBuf::from)
+                        .collect();
+                }
                 _ => {}
             }
         }
@@ -133,6 +198,9 @@ impl Config {
         let mut config = Self::load_from(&path);
         if let Ok(theme) = std::env::var("TDM_THEME") {
             config.theme = Theme::parse(&theme);
+        }
+        if let Ok(scale) = std::env::var("TDM_SCALE") {
+            config.scale = Scale::parse(&scale);
         }
         config
     }
@@ -175,6 +243,39 @@ mod tests {
         assert!(!c.show_power);
         assert!(c.show_users);
         assert_eq!(c.title, "HELLO");
+    }
+
+    #[test]
+    fn parses_and_clamps_scale() {
+        assert_eq!(Scale::parse("auto"), Scale::Auto);
+        assert_eq!(Scale::parse(""), Scale::Auto);
+        assert_eq!(Scale::parse(" 1.5 "), Scale::Fixed(1.5));
+        assert_eq!(Scale::parse("2x"), Scale::Fixed(2.0));
+        assert_eq!(Scale::parse("10"), Scale::Fixed(Scale::MAX));
+        assert_eq!(Scale::parse("0.1"), Scale::Fixed(Scale::MIN));
+        assert_eq!(Scale::parse("big"), Scale::Auto);
+        assert_eq!(Config::parse("").scale, Scale::Auto);
+        assert_eq!(Config::parse("scale = 1.25\n").scale, Scale::Fixed(1.25));
+    }
+
+    #[test]
+    fn resolves_scale_against_the_display() {
+        assert_eq!(Scale::Auto.resolve(2.0), 2.0);
+        assert_eq!(Scale::Auto.resolve(0.0), 1.0);
+        assert_eq!(Scale::Auto.resolve(f64::NAN), 1.0);
+        assert_eq!(Scale::Auto.resolve(10.0), Scale::MAX);
+        assert_eq!(Scale::Fixed(1.5).resolve(2.0), 1.5);
+        assert_eq!(Scale::describe(Scale::Fixed(1.5)), "1.5x");
+    }
+
+    #[test]
+    fn parses_extra_session_directories() {
+        assert!(Config::parse("").session_dirs.is_empty());
+        assert_eq!(
+            Config::parse("session_dirs = /opt/share:/usr/local/share\n").session_dirs,
+            [PathBuf::from("/opt/share"), PathBuf::from("/usr/local/share")]
+        );
+        assert!(Config::parse("session_dirs =\n").session_dirs.is_empty());
     }
 
     #[test]

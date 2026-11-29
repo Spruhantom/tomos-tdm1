@@ -54,8 +54,10 @@ You need GTK 4.12 or newer and systemd. The prebuilt binary is for x86_64; on ot
 - **One form**: pick the user, type the password, press Enter. Extra login questions (one-time codes, "change your password") appear inline.
 - **User picker** for normal accounts, plus "Other user…". It can be switched to a plain username box.
 - **Remembers** the last user and desktop. Passwords are never stored.
-- **Sessions**: lists Wayland and X11 desktops, with Tom OS first. It sets `XDG_SESSION_TYPE`, `XDG_SESSION_DESKTOP` and `XDG_CURRENT_DESKTOP`. X11 desktops are started with `startx` and hidden if xinit isn't installed.
+- **Recovers from a broken desktop**: if the desktop you picked does not start, the next login screen says which one failed, preselects a different desktop and points at `Ctrl+Alt+F2`.
+- **Sessions**: lists Wayland and X11 desktops from the XDG data directories, with Tom OS first. It sets `XDG_SESSION_TYPE`, `XDG_SESSION_DESKTOP` and `XDG_CURRENT_DESKTOP`. X11 desktops are started with `startx` and hidden if xinit isn't installed.
 - **Four themes**: `neon`, `dark`, `light` and `high-contrast`, plus your own CSS on top.
+- **Readable on any screen**: `scale = auto` draws the login screen at the monitor's scale factor, so a HiDPI laptop is not stuck with a tiny login screen; a number overrides it.
 - **Clear messages**: "Wrong username or password.", a Caps Lock warning, and Escape to cancel.
 - **Power buttons** with a confirmation (Suspend, Restart, Shut down).
 - **Icons everywhere**: the bolt, user, desktop, Caps Lock and power icons come from a tiny bundled font ("TDM Icons", 3 KB, from Font Awesome 4.7 under the [SIL OFL](data/fonts/LICENSE-OFL.txt)), so they show correctly on every distro, with or without a Nerd Font.
@@ -94,6 +96,7 @@ default_session = Tom OS (Hyprland)
 remember = true
 show_users = true
 show_power = true
+scale = auto                 # follow the monitor (HiDPI); or a number, e.g. 1.5
 clock_format = %H:%M
 date_format = %A %e %B
 ```
@@ -141,6 +144,27 @@ cargo build --release
 ```
 
 Then run `TDM_SOURCE_DIR=$PWD bash install.sh --from-source` to install your build with the same setup steps.
+
+## Integrating TDM into Tom OS
+
+Tom OS ships TDM as plain files in its ISO tree (`build/config/includes.chroot`) and keeps a
+copy of the source in `tdm/`. `scripts/tomos-export.sh` produces exactly those files from this
+checkout, so a new TDM reaches Tom OS without hand-copying binaries and configs:
+
+```sh
+scripts/tomos-export.sh --dest ~/tom-os     # build, export, install into the checkout
+scripts/tomos-export.sh --check             # verify dist/tomos/root without changing anything
+```
+
+The overlay lands in `dist/tomos/root`: the two binaries, `tomos-dm`, `/etc/tdm/greeter.conf`,
+`/etc/greetd/config.toml`, the tmpfiles and polkit rules, the logo, the icon font and the
+wallpaper. Use `--bin-dir DIR` to export a build you already made, and `--greeter-user NAME`
+if your greetd runs as `greeter` rather than `_greetd`. Tom OS's own logo and wallpaper are
+kept when they are already in the ISO tree; add `--force` to replace those as well.
+
+With `--dest` it also refreshes `tdm/` (sources and `dist/` binaries) in the Tom OS checkout and
+prints the changed files, so the vendored copy and the ISO cannot drift apart. Nothing is
+committed and the ISO is not built: review `git -C ~/tom-os status`, then run `./build.sh` there.
 
 `examples/greetd_probe.rs` runs the exact login conversation the greeter uses against a real greetd. It was used to check Tom OS end to end: the right password starts the session as the user with `XDG_SESSION_TYPE=wayland`, and a wrong password starts nothing.
 
