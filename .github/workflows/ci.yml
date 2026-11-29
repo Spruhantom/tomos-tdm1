@@ -33,15 +33,6 @@ jobs:
           ! grep -q 'custom CSS' greeter.log
       - name: Package
         run: scripts/package.sh
-      - name: Tom OS export
-        run: |
-          scripts/tomos-export.sh --bin-dir target/release
-          scripts/tomos-export.sh --check
-          grep -q '/usr/bin/tdm-greeter' dist/tomos/root/etc/greetd/config.toml
-          mkdir -p /tmp/tomos/build/config/includes.chroot
-          scripts/tomos-export.sh --dest /tmp/tomos
-          cmp dist/tomos/root/usr/bin/tdm-greeter /tmp/tomos/build/config/includes.chroot/usr/bin/tdm-greeter
-          test -x /tmp/tomos/tdm/dist/tdm && cmp src/lib.rs /tmp/tomos/tdm/src/lib.rs
       - uses: actions/upload-artifact@v4
         with:
           name: tdm-x86_64-linux

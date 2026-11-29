@@ -145,27 +145,6 @@ cargo build --release
 
 Then run `TDM_SOURCE_DIR=$PWD bash install.sh --from-source` to install your build with the same setup steps.
 
-## Integrating TDM into Tom OS
-
-Tom OS ships TDM as plain files in its ISO tree (`build/config/includes.chroot`) and keeps a
-copy of the source in `tdm/`. `scripts/tomos-export.sh` produces exactly those files from this
-checkout, so a new TDM reaches Tom OS without hand-copying binaries and configs:
-
-```sh
-scripts/tomos-export.sh --dest ~/tom-os     # build, export, install into the checkout
-scripts/tomos-export.sh --check             # verify dist/tomos/root without changing anything
-```
-
-The overlay lands in `dist/tomos/root`: the two binaries, `tomos-dm`, `/etc/tdm/greeter.conf`,
-`/etc/greetd/config.toml`, the tmpfiles and polkit rules, the logo, the icon font and the
-wallpaper. Use `--bin-dir DIR` to export a build you already made, and `--greeter-user NAME`
-if your greetd runs as `greeter` rather than `_greetd`. Tom OS's own logo and wallpaper are
-kept when they are already in the ISO tree; add `--force` to replace those as well.
-
-With `--dest` it also refreshes `tdm/` (sources and `dist/` binaries) in the Tom OS checkout and
-prints the changed files, so the vendored copy and the ISO cannot drift apart. Nothing is
-committed and the ISO is not built: review `git -C ~/tom-os status`, then run `./build.sh` there.
-
 `examples/greetd_probe.rs` runs the exact login conversation the greeter uses against a real greetd. It was used to check Tom OS end to end: the right password starts the session as the user with `XDG_SESSION_TYPE=wayland`, and a wrong password starts nothing.
 
 ## How it's tested
