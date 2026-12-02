@@ -36,6 +36,8 @@ You can preview changes in a window on your own desktop without logging out (see
 | `remember` | `true` | Remember the last user and desktop (kept in `/var/lib/tdm/state`, never passwords) |
 | `show_users` | `true` | `true`: choose from a list of accounts. `false`: type the username instead |
 | `show_power` | `true` | Show the Suspend / Restart / Shut down buttons |
+| `blank_after` | `0` | Black the screen after this many idle seconds (any key or mouse movement wakes it). `0` keeps it lit |
+| `accessibility` | `false` | Run the login screen inside a session bus with GTK's at-spi bridge enabled, for a screen reader |
 | `clock_format` | `%H:%M` | Clock format ([codes below](#clock-and-date-formats)) |
 | `date_format` | `%A %e %B` | Date format |
 | `scale` | `auto` | Size of the whole login screen ([see below](#large-text-and-hidpi-screens)): `auto` follows the monitor, or a number like `1.5` |
@@ -48,6 +50,25 @@ Rules for the file:
 - Quotes around a value are optional: `title = "TOM OS"` works too.
 - `true/false`, `yes/no`, `on/off` and `1/0` all work for on/off settings.
 - Unknown settings are ignored, and a missing or broken file falls back to the defaults, so a typo can't lock you out.
+
+### Screen blanking
+
+`blank_after = 600` blacks the screen after ten minutes without input and shows
+a dim "press any key" hint; any key or mouse movement brings the login screen
+back. It is off by default, because a login screen that dims while someone is
+reading it is more annoying than one that stays lit.
+
+### Accessibility
+
+`accessibility = true` starts the whole kiosk inside a private session bus with
+`NO_AT_BRIDGE` cleared and `GTK_A11Y=atspi` set, so the greeter publishes its
+widgets to at-spi and a screen reader such as Orca can read them. The greetd
+command normally switches the bridge off to avoid waiting on a D-Bus that does
+not exist at the login screen; leave the option off unless you need it. The
+session supervisor reads this setting, so a change takes effect at the next
+login screen.
+
+`tdm check` prints whether accessibility and blanking are on.
 
 ## Themes
 

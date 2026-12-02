@@ -56,11 +56,13 @@ You need GTK 4.12 or newer and systemd. The prebuilt binary is for x86_64; on ot
 - **Remembers** the last user and desktop. Passwords are never stored.
 - **Recovers from a broken desktop**: if the desktop you picked does not start, the next login screen says which one failed, preselects a different desktop and points at `Ctrl+Alt+F2`.
 - **Keeps the login screen alive**: a small supervisor (`tdm-session`) restarts the greeter if it crashes, switches to a safe mode that ignores your settings after three quick failures, and keeps the last crash in `/var/lib/tdm/greeter.log`. `tdm-greeter --check` validates the setup, and the installer refuses to switch to a login screen that would not work.
-- **Sessions**: lists Wayland and X11 desktops from the XDG data directories, with Tom OS first. It sets `XDG_SESSION_TYPE`, `XDG_SESSION_DESKTOP` and `XDG_CURRENT_DESKTOP`. X11 desktops are started with `startx` and hidden if xinit isn't installed.
+- **Sessions**: lists Wayland and X11 desktops from the XDG data directories, with Tom OS first. It sets `XDG_SESSION_TYPE`, `XDG_SESSION_DESKTOP`, `XDG_SESSION_CLASS` and `XDG_CURRENT_DESKTOP`. X11 desktops are started with `startx` inside a private session D-Bus (`dbus-run-session`), so polkit, portals and `systemctl --user` work in them, and hidden if xinit isn't installed.
 - **Four themes**: `neon`, `dark`, `light` and `high-contrast`, plus your own CSS on top.
 - **Readable on any screen**: `scale = auto` draws the login screen at the monitor's scale factor, so a HiDPI laptop is not stuck with a tiny login screen; a number overrides it.
 - **Clear messages**: "Wrong username or password.", a Caps Lock warning, and Escape to cancel.
-- **Power buttons** with a confirmation (Suspend, Restart, Shut down), asked of logind with `systemctl` (`loginctl`'s power verbs are gone from systemd 255 on Debian/Ubuntu) and allowed by the bundled polkit rule. The result — including a refusal — is shown next to the buttons.
+- **Power buttons** with a confirmation (Suspend, Restart, Shut down), asked of logind with `systemctl` (`loginctl`'s power verbs are gone from systemd 255 on Debian/Ubuntu) and allowed by the bundled polkit rule. The result — including a refusal — is shown next to the buttons. Buttons polkit would refuse are greyed out with the reason, and they are frozen while a sign-in is in progress.
+- **Screen care and accessibility**: `blank_after` blacks the screen after a set idle time (OLED burn-in, night-time light), and `accessibility = true` runs the login screen inside a session bus with GTK's at-spi bridge on, so a screen reader can reach it.
+- **Watches for a hung desktop**: if a sign-in sits in "Starting your desktop…" for 45 seconds, the screen says so and points at `Ctrl+Alt+F2`, instead of waiting silently for ever.
 - **Icons everywhere**: the bolt, user, desktop, Caps Lock and power icons come from a tiny bundled font ("TDM Icons", 3 KB, from Font Awesome 4.7 under the [SIL OFL](data/fonts/LICENSE-OFL.txt)), so they show correctly on every distro, with or without a Nerd Font.
 - **Safe**: session commands are split into arguments and never run through a shell, greetd messages are size-checked, and the password is cleared straight after each attempt.
 
@@ -98,6 +100,8 @@ remember = true
 show_users = true
 show_power = true
 scale = auto                 # follow the monitor (HiDPI); or a number, e.g. 1.5
+# blank_after = 600          # black the screen after 10 idle minutes (0 = never)
+# accessibility = true       # at-spi bridge on, for a screen reader
 clock_format = %H:%M
 date_format = %A %e %B
 ```
@@ -111,6 +115,7 @@ tdm list-sessions     # desktops the greeter will offer
 tdm list-users        # accounts in the user picker
 tdm config            # settings exactly as TDM reads them
 tdm check             # sessions, greetd setup, theme, custom CSS
+tdm migrate           # point greetd at the crash supervisor (needs sudo)
 tdm-greeter --print-css           # the CSS of the current theme
 tdm-greeter --check               # would this setup give you a working login screen?
 TDM_WINDOWED=1 tdm-greeter        # preview in a window
@@ -158,7 +163,9 @@ Then run `TDM_SOURCE_DIR=$PWD bash install.sh --from-source` to install your bui
 
 Every push runs [GitHub Actions](.github/workflows/ci.yml):
 
-- **Build and unit tests** on Ubuntu 24.04: 66 tests covering settings, users, remembered state, session parsing, full greetd conversations against a mock socket, the theme CSS, the `--check` pre-flight, safe mode and the power commands. Then the greeter is started on a virtual screen with a custom theme and CSS, and must still be running 8 seconds later; `--check` must accept a working setup and reject a missing stylesheet; and the crash supervisor must restart a failing greeter and switch it to safe mode.
+- **Build and unit tests** on Ubuntu 24.04: 72 tests covering settings, users, remembered state, session parsing, full greetd conversations against a mock socket, the theme CSS, the `--check` pre-flight, safe mode, the power commands, the polkit verdict mapping and the greetd-config migration. Then the greeter is started on a virtual screen with a custom theme and CSS, and must still be running 8 seconds later; `--check` must accept a working setup and reject a missing stylesheet; and the crash supervisor must restart a failing greeter and switch it to safe mode.
+- **External command contract** (`scripts/check-commands.sh --strict`): the `systemctl` verbs, `pkcheck`, `loginctl`, `cage` and `startx` the greeter relies on must exist in the image, so a change like loginctl losing its power verbs fails CI instead of a user's power button.
+- **Upgrade**: the previous release is installed, then this build on top; the greetd command must move to `tdm-session`, the settings must survive, `tdm check` must report the supervisor and `tdm migrate` must be idempotent.
 - **The one-line installer** on clean Ubuntu 24.04, Debian 13, Fedora, Arch and openSUSE Tumbleweed systems. Each one installs, checks every file, the greetd user and that every icon is found in TDM Icons, reinstalls (your settings must survive) and uninstalls.
 - **The build-from-source path** on Ubuntu 24.04. Its own Rust is too old, so this also tests the automatic Rust download.
 
