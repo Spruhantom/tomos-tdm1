@@ -101,6 +101,10 @@ pub struct Config {
     pub remember: bool,
     pub show_users: bool,
     pub show_power: bool,
+    /// Blank the screen after this many idle seconds (`0` disables it).
+    pub blank_after: u64,
+    /// Start the greeter with the accessibility bridge enabled.
+    pub accessibility: bool,
     pub clock_format: String,
     pub date_format: String,
     /// Size of the whole screen: `auto` follows the monitor, a number is fixed.
@@ -124,6 +128,8 @@ impl Default for Config {
             remember: true,
             show_users: true,
             show_power: true,
+            blank_after: 0,
+            accessibility: false,
             clock_format: "%H:%M".to_owned(),
             date_format: "%A %e %B".to_owned(),
             scale: Scale::Auto,
@@ -168,6 +174,17 @@ impl Config {
                 "remember" => config.remember = parse_bool(value, config.remember),
                 "show_users" => config.show_users = parse_bool(value, config.show_users),
                 "show_power" => config.show_power = parse_bool(value, config.show_power),
+                "blank_after" => {
+                    // Seconds; a day is the useful upper bound, 0 means never.
+                    config.blank_after = value
+                        .trim()
+                        .parse::<u64>()
+                        .map(|seconds| seconds.min(86_400))
+                        .unwrap_or(config.blank_after)
+                }
+                "accessibility" => {
+                    config.accessibility = parse_bool(value, config.accessibility)
+                }
                 "clock_format" => config.clock_format = non_empty(value).unwrap_or(config.clock_format),
                 "date_format" => config.date_format = non_empty(value).unwrap_or(config.date_format),
                 "scale" => config.scale = Scale::parse(value),
@@ -276,6 +293,20 @@ mod tests {
             [PathBuf::from("/opt/share"), PathBuf::from("/usr/local/share")]
         );
         assert!(Config::parse("session_dirs =\n").session_dirs.is_empty());
+    }
+
+    #[test]
+    fn parses_screen_blanking_and_accessibility() {
+        let c = Config::parse("blank_after = 600\naccessibility = yes\n");
+        assert_eq!(c.blank_after, 600);
+        assert!(c.accessibility);
+        // Off by default: a login screen that dims unexpectedly is worse than one that does not.
+        assert_eq!(Config::parse("").blank_after, 0);
+        assert!(!Config::parse("").accessibility);
+        // Junk and silly values leave the default alone / clamp.
+        assert_eq!(Config::parse("blank_after = soon\n").blank_after, 0);
+        assert_eq!(Config::parse("blank_after = 999999\n").blank_after, 86_400);
+        assert!(!Config::parse("accessibility = maybe\n").accessibility);
     }
 
     #[test]

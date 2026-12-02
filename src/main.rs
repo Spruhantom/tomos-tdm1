@@ -28,6 +28,54 @@ fn greeter_user(greetd_config: &str) -> Option<String> {
         .find(|user| !user.is_empty())
 }
 
+/// Rewrite a greetd `config.toml` so the session command goes through the
+/// supervisor. `None` means there is nothing to change (already migrated, or
+/// greetd does not run TDM at all).
+fn migrate_greetd(contents: &str) -> Option<String> {
+    if contents.contains("tdm-session") || !contents.contains("tdm-greeter") {
+        return None;
+    }
+    let mut out = String::new();
+    let mut changed = false;
+    for line in contents.lines() {
+        let trimmed = line.trim_start();
+        if !changed && trimmed.starts_with("command") && line.contains("tdm-greeter") {
+            if let (Some(start), Some(end)) = (line.find('"'), line.rfind('"')) {
+                if end > start {
+                    let value = &line[start + 1..end];
+                    // Keep the environment and renderer settings that came
+                    // before `cage`, drop the cage invocation and the greeter.
+                    let mut words: Vec<&str> = value.split_whitespace().collect();
+                    if let Some(index) = words.iter().position(|word| *word == "cage") {
+                        words.truncate(index);
+                    }
+                    if words.last().is_some_and(|word| word.ends_with("tdm-greeter")) {
+                        words.pop();
+                    }
+                    let mut new_value = words.join(" ");
+                    if !new_value.is_empty() {
+                        new_value.push(' ');
+                    }
+                    new_value.push_str("/usr/bin/tdm-session");
+                    let indent = &line[..line.len() - trimmed.len()];
+                    out.push_str(&format!("{indent}command = \"{new_value}\"{}\n", &line[end + 1..]));
+                    changed = true;
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !changed {
+        return None;
+    }
+    if !contents.ends_with('\n') {
+        out.pop();
+    }
+    Some(out)
+}
+
 /// Whether the polkit rule lets that user suspend, restart and power off.
 fn power_rule_status(rules: &str, user: Option<&str>) -> String {
     if rules.trim().is_empty() {
@@ -51,6 +99,7 @@ fn print_help() {
     out!("    list-users       List accounts shown in the greeter user picker");
     out!("    config           Show the effective greeter configuration");
     out!("    check            Check sessions, greeter config and greetd setup");
+    out!("    migrate          Point greetd at the crash supervisor (needs sudo)");
     out!("    version          Print version information");
     out!("    help             Show this help");
 }
@@ -96,6 +145,24 @@ fn run() -> Result<(), String> {
             }
         }
         "config" => out!("{:#?}", Config::load()),
+        "migrate" => {
+            let path = "/etc/greetd/config.toml";
+            let contents = std::fs::read_to_string(path)
+                .map_err(|error| format!("cannot read {path}: {error} (run with sudo)"))?;
+            match migrate_greetd(&contents) {
+                None => out!("greetd already starts /usr/bin/tdm-session; nothing to do."),
+                Some(updated) => {
+                    let backup = format!("{path}.before-tdm-migrate");
+                    std::fs::copy(path, &backup)
+                        .map_err(|error| format!("cannot back up {path}: {error} (run with sudo)"))?;
+                    std::fs::write(path, &updated)
+                        .map_err(|error| format!("cannot write {path}: {error} (run with sudo)"))?;
+                    out!("greetd now starts /usr/bin/tdm-session (the crash supervisor).");
+                    out!("previous config saved as {backup}");
+                    out!("take effect at the next login screen; see 'tdm check'");
+                }
+            }
+        }
         "check" => {
             let config = Config::load();
             for (directory, kind) in session::search_dirs(&config.session_dirs) {
@@ -107,9 +174,16 @@ fn run() -> Result<(), String> {
             // Since 0.2 the command is /usr/bin/tdm-session, which starts cage
             // and keeps the greeter alive; older installs point straight at it.
             let uses_tdm = greetd.contains("tdm-greeter") || greetd.contains("tdm-session");
+            let supervised = greetd.contains("tdm-session");
             out!(
-                "greetd uses TDM:           {}",
-                if uses_tdm { "yes" } else { "NO (see /etc/greetd/config.toml)" }
+                "greetd command:            {}",
+                if supervised {
+                    "tdm-session (crash supervisor active)"
+                } else if uses_tdm {
+                    "direct tdm-greeter - run 'sudo tdm migrate'"
+                } else {
+                    "NO (see /etc/greetd/config.toml)"
+                }
             );
             out!(
                 "Crash supervisor:          {}",
@@ -117,6 +191,22 @@ fn run() -> Result<(), String> {
                     "yes (/usr/bin/tdm-session)"
                 } else {
                     "not installed"
+                }
+            );
+            out!(
+                "Accessibility:             {}",
+                if config.accessibility {
+                    "on (the at-spi bridge is enabled)"
+                } else {
+                    "off (set accessibility = true to enable)"
+                }
+            );
+            out!(
+                "Screen blanking:           {}",
+                if config.blank_after == 0 {
+                    "off".to_owned()
+                } else {
+                    format!("after {}s", config.blank_after)
                 }
             );
             out!(
@@ -188,6 +278,35 @@ mod tests {
         assert_eq!(greeter_user("user = greeter\n").as_deref(), Some("greeter"));
         assert_eq!(greeter_user("# user = \"nobody\"\n").as_deref(), None);
         assert_eq!(greeter_user("").as_deref(), None);
+    }
+
+    #[test]
+    fn migrates_a_direct_greeter_command() {
+        let old = "[default_session]\ncommand = \"env GDK_DEBUG=no-portals NO_AT_BRIDGE=1 GSK_RENDERER=cairo cage -s -m last -- /usr/bin/tdm-greeter\"\nuser = \"_greetd\"\n";
+        let new = migrate_greetd(old).expect("the direct command should migrate");
+        assert_eq!(
+            new,
+            "[default_session]\ncommand = \"env GDK_DEBUG=no-portals NO_AT_BRIDGE=1 GSK_RENDERER=cairo /usr/bin/tdm-session\"\nuser = \"_greetd\"\n"
+        );
+        assert_eq!(migrate_greetd(&new), None, "migrating twice must do nothing");
+    }
+
+    #[test]
+    fn migrates_bare_and_env_only_commands() {
+        assert_eq!(
+            migrate_greetd("command = \"cage -s -m last -- /usr/bin/tdm-greeter\"\n").unwrap(),
+            "command = \"/usr/bin/tdm-session\"\n"
+        );
+        assert_eq!(
+            migrate_greetd("command = \"env GSK_RENDERER=cairo tdm-greeter\"\n").unwrap(),
+            "command = \"env GSK_RENDERER=cairo /usr/bin/tdm-session\"\n"
+        );
+    }
+
+    #[test]
+    fn leaves_other_greeters_alone() {
+        assert_eq!(migrate_greetd("command = \"gtkgreet\"\n"), None);
+        assert_eq!(migrate_greetd(""), None);
     }
 
     #[test]

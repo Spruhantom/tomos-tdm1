@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tdm::config::{Config, Theme};
 use tdm::greetd::{self, Event, LoginRequest, Reply};
 use tdm::power::{self, Action};
@@ -124,6 +124,8 @@ button.tdm-power:hover { color: @WARN@; border-color: @WARN@; box-shadow: @POWER
 .tdm-status.busy { color: @ACCENT2@; }
 .tdm-caps { color: @WARN@; font-size: 12px; font-weight: 900; }
 .tdm-footer { color: @MUTED@; font-size: 11px; letter-spacing: 2px; }
+.tdm-blank { background-color: #000000; }
+.tdm-blank-hint { color: #35353f; font-size: 13px; letter-spacing: 4px; }
 *:focus-visible { outline: 2px solid @ACCENT2@; outline-offset: 2px; }
 "#;
 
@@ -411,6 +413,10 @@ struct Ui {
     reply_tx: RefCell<Option<Sender<Reply>>>,
     event_tx: Sender<Event>,
     pending: RefCell<Option<(String, String)>>, // (user, session name) for the state file
+    /// Power buttons, with whether polkit allows their action.
+    power_buttons: Vec<(gtk::Button, bool)>,
+    /// The "this desktop is taking too long" timer, while one is running.
+    watchdog: RefCell<Option<glib::SourceId>>,
 }
 
 impl Ui {
@@ -435,6 +441,10 @@ impl Ui {
         self.cancel.set_visible(busy);
         self.signin.set_sensitive(!busy && !self.sessions.is_empty());
         self.signin.set_label(if busy { "SIGNING IN…" } else { "SIGN IN" });
+        // Suspend/restart/shut down must not fire while PAM is mid-conversation.
+        for (button, allowed) in &self.power_buttons {
+            button.set_sensitive(!busy && *allowed);
+        }
         if !busy {
             self.awaiting_extra.set(false);
             self.extra_box.set_visible(false);
@@ -497,6 +507,12 @@ impl Ui {
         }
     }
 
+    fn clear_watchdog(&self) {
+        if let Some(id) = self.watchdog.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
     /// Apply a change to the remembered sign-in, if remembering is on.
     fn update_state(&self, change: impl FnOnce(&mut State)) {
         if !self.config.remember {
@@ -531,23 +547,44 @@ impl Ui {
                     self.update_state(|state| state.begin_attempt(&user, &session));
                 }
                 set_status(&self.status, "Starting your desktop…", "busy");
+                // A desktop that hangs instead of exiting would otherwise leave
+                // this message up for ever; say so after a while.
+                self.clear_watchdog();
+                let weak = Rc::downgrade(self);
+                let id = glib::timeout_add_seconds_local_once(START_WATCHDOG_SECONDS, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        *ui.watchdog.borrow_mut() = None;
+                        if ui.busy.get() {
+                            set_status(
+                                &ui.status,
+                                "The desktop is taking unusually long to start. Press Ctrl+Alt+F2 for a text console, or keep waiting.",
+                                "error",
+                            );
+                        }
+                    }
+                });
+                *self.watchdog.borrow_mut() = Some(id);
             }
             Event::Started => {
+                self.clear_watchdog();
                 set_status(&self.status, "Welcome to Tom OS — starting your desktop…", "busy");
                 self.update_state(State::confirm);
                 app.quit();
                 return false;
             }
             Event::AuthFailed(message) => {
+                self.clear_watchdog();
                 self.set_busy(false);
                 set_status(&self.status, &message, "error");
                 self.password.grab_focus();
             }
             Event::Failed(message) => {
+                self.clear_watchdog();
                 self.set_busy(false);
                 set_status(&self.status, &message, "error");
             }
             Event::Cancelled => {
+                self.clear_watchdog();
                 self.set_busy(false);
                 set_status(&self.status, "Sign-in cancelled.", "");
                 self.password.grab_focus();
@@ -556,6 +593,9 @@ impl Ui {
         true
     }
 }
+
+/// How long a sign-in may sit in `Starting` before the screen says it is stuck.
+const START_WATCHDOG_SECONDS: u32 = 45;
 
 fn power_button(
     icon: &str,
@@ -817,10 +857,28 @@ fn build(app: &gtk::Application, safe: bool) {
     let power_note = label("", "tdm-status");
     power_note.set_ellipsize(gtk::pango::EllipsizeMode::End);
     power_note.set_max_width_chars(72);
+    // Ask polkit once per action, as this process, before anyone presses a
+    // button: a rule that does not name the greeter user should look disabled,
+    // not look like a dead button.
+    let mut power_buttons: Vec<(gtk::Button, bool)> = Vec::new();
     if config.show_power {
-        bottom.append(&power_button("\u{f186}", Action::Suspend, "Suspend this computer?", &window, &status, &power_note));
-        bottom.append(&power_button("\u{f0e2}", Action::Reboot, "Restart this computer?", &window, &status, &power_note));
-        bottom.append(&power_button("\u{f011}", Action::PowerOff, "Shut down this computer?", &window, &status, &power_note));
+        for (icon, action, question) in [
+            ("\u{f186}", Action::Suspend, "Suspend this computer?"),
+            ("\u{f0e2}", Action::Reboot, "Restart this computer?"),
+            ("\u{f011}", Action::PowerOff, "Shut down this computer?"),
+        ] {
+            let verdict = power::authorization(action);
+            let button = power_button(icon, action, question, &window, &status, &power_note);
+            let allowed = verdict != power::Auth::Denied;
+            if !allowed {
+                button.set_sensitive(false);
+                let reason = format!("Not allowed by polkit: {}", action.polkit_action());
+                button.set_tooltip_text(Some(&reason));
+                eprintln!("tdm-greeter: {} is not authorised ({})", action.label(), action.polkit_action());
+            }
+            bottom.append(&button);
+            power_buttons.push((button, allowed));
+        }
     }
     bottom.append(&power_note);
     let spacer2 = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -828,6 +886,38 @@ fn build(app: &gtk::Application, safe: bool) {
     bottom.append(&spacer2);
     bottom.append(&label(&format!("TDM {}  ·  TOMOS DISPLAY MANAGER", tdm::VERSION), "tdm-footer"));
     root.append(&bottom);
+
+    // Optional idle blanking (`blank_after`): the login screen sits lit for
+    // hours, which is burn-in on OLED and wasted backlight. Any input wakes it.
+    let last_activity = Rc::new(Cell::new(Instant::now()));
+    let blank = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    blank.add_css_class("tdm-blank");
+    let blank_hint = label("PRESS ANY KEY", "tdm-blank-hint");
+    blank_hint.set_halign(gtk::Align::Center);
+    blank_hint.set_valign(gtk::Align::End);
+    blank_hint.set_margin_bottom(40);
+    blank.append(&blank_hint);
+    blank.set_visible(false);
+    overlay.add_overlay(&blank);
+    {
+        let last = last_activity.clone();
+        let blank = blank.clone();
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(move |_, _, _| {
+            last.set(Instant::now());
+            blank.set_visible(false);
+        });
+        window.add_controller(motion);
+    }
+    if config.blank_after > 0 {
+        let last = last_activity.clone();
+        let blank = blank.clone();
+        let seconds = config.blank_after;
+        glib::timeout_add_seconds_local(1, move || {
+            blank.set_visible(last.get().elapsed().as_secs() >= seconds);
+            glib::ControlFlow::Continue
+        });
+    }
 
     window.set_child(Some(&overlay));
 
@@ -851,6 +941,8 @@ fn build(app: &gtk::Application, safe: bool) {
         reply_tx: RefCell::new(None),
         event_tx,
         pending: RefCell::new(None),
+        power_buttons,
+        watchdog: RefCell::new(None),
     });
 
     // Show the typed-username entry only for "Other user…"
@@ -876,7 +968,10 @@ fn build(app: &gtk::Application, safe: bool) {
 
     // Escape cancels a running sign-in
     let keys = gtk::EventControllerKey::new();
-    { let ui2 = ui.clone(); keys.connect_key_pressed(move |_, key, _, _| {
+    { let ui2 = ui.clone(); let last = last_activity.clone(); let blank = blank.clone();
+      keys.connect_key_pressed(move |_, key, _, _| {
+        last.set(Instant::now());
+        blank.set_visible(false);
         if key == gdk::Key::Escape && ui2.busy.get() { ui2.cancel_login(); return glib::Propagation::Stop; }
         glib::Propagation::Proceed
     }); }
@@ -956,6 +1051,11 @@ fn main() -> glib::ExitCode {
     let safe = safe_mode_requested(&args);
     if safe {
         eprintln!("tdm-greeter: safe mode, ignoring /etc/tdm/greeter.conf");
+    } else if Config::load().accessibility {
+        // The greetd config switches the accessibility bridge off for speed;
+        // with `accessibility = true` it has to be back on before GTK starts.
+        std::env::remove_var("NO_AT_BRIDGE");
+        std::env::set_var("GTK_A11Y", "atspi");
     }
     let app = gtk::Application::builder()
         .application_id("org.tomos.DisplayManager.Greeter")

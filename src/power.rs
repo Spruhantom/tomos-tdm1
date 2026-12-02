@@ -73,6 +73,47 @@ pub fn candidates(action: Action) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// What polkit would do with this request right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Auth {
+    Allowed,
+    /// Refused, or would need a password nobody can type at a login screen.
+    Denied,
+    /// `pkcheck` is missing or could not answer.
+    Unknown,
+}
+
+impl Auth {
+    /// pkcheck exits 0 when authorised, 1 when not, 2 when it would have to
+    /// ask (there is no agent on the login screen, so that is a refusal), and
+    /// 3 or more for its own errors.
+    fn from_pkcheck(code: Option<i32>) -> Self {
+        match code {
+            Some(0) => Self::Allowed,
+            Some(1) | Some(2) => Self::Denied,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Ask polkit about this action as the greeter process itself, so the buttons
+/// can say "not allowed" before the user presses one. The subject pkcheck sees
+/// is the same unix-process logind will present.
+pub fn authorization(action: Action) -> Auth {
+    let pid = std::process::id().to_string();
+    for program in ["/usr/bin/pkcheck", "/bin/pkcheck", "pkcheck"] {
+        match Command::new(program)
+            .args(["--action-id", action.polkit_action(), "--process", &pid])
+            .output()
+        {
+            Ok(output) => return Auth::from_pkcheck(output.status.code()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Auth::Unknown,
+        }
+    }
+    Auth::Unknown
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     pub success: bool,
@@ -171,6 +212,15 @@ mod tests {
             describe_failure("systemctl", None, ""),
             "no error message (systemctl was killed)"
         );
+    }
+
+    #[test]
+    fn reads_polkat_verdicts_from_pkcheck() {
+        assert_eq!(Auth::from_pkcheck(Some(0)), Auth::Allowed);
+        assert_eq!(Auth::from_pkcheck(Some(1)), Auth::Denied);
+        assert_eq!(Auth::from_pkcheck(Some(2)), Auth::Denied, "challenge = nobody can answer");
+        assert_eq!(Auth::from_pkcheck(Some(3)), Auth::Unknown);
+        assert_eq!(Auth::from_pkcheck(None), Auth::Unknown);
     }
 
     #[test]
