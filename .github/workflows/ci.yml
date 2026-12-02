@@ -68,10 +68,14 @@ jobs:
           xvfb=$!
           trap 'kill $xvfb 2>/dev/null; kill ${g:-} ${mock:-} 2>/dev/null; true' EXIT
           sleep 1
-          export DISPLAY=:99 GSK_RENDERER=cairo TDM_WINDOWED=1
-          mkdir -p ui
+          # No a11y bus here; GTK otherwise waits for one on every window.
+          export DISPLAY=:99 GSK_RENDERER=cairo TDM_WINDOWED=1 GTK_A11Y=none
+          mkdir -p ui/sessions/wayland-sessions
           # A white wallpaper makes "blanked" (black) unmistakable.
           "$IM" -size 64x64 xc:white ui/white.png
+          # The greeter refuses to sign in when no desktop is installed, so
+          # give it one (this runner has none).
+          printf '[Desktop Entry]\nName=CI Desktop\nExec=true\nType=Application\n' > ui/sessions/wayland-sessions/ci.desktop
 
           echo "=== blanking: blank_after = 5 ==="
           printf 'theme = light\nbackground = %s/ui/white.png\nblank_after = 5\n' "$PWD" > ui/blank.conf
@@ -93,7 +97,7 @@ jobs:
           python3 scripts/fake-greetd.py ui/stuck.sock hang &
           mock=$!
           for _ in $(seq 1 50); do [ -S ui/stuck.sock ] && break; sleep 0.1; done
-          printf 'theme = light\nbackground = %s/ui/white.png\n' "$PWD" > ui/stuck.conf
+          printf 'theme = light\nbackground = %s/ui/white.png\nsession_dirs = %s/ui/sessions\n' "$PWD" "$PWD" > ui/stuck.conf
           TDM_CONFIG=$PWD/ui/stuck.conf TDM_STATE=$PWD/ui/state TDM_TRACE_UI=1 \
             GREETD_SOCK=$PWD/ui/stuck.sock ./target/release/tdm-greeter > ui/stuck.log 2>&1 &
           g=$!
