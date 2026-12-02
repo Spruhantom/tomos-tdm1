@@ -81,11 +81,18 @@ jobs:
     container: ${{ matrix.image }}
     steps:
       - name: curl and tar
+        # Only the tools matter here. A mirror serving stale metadata (zypper
+        # has done that for days) must not fail the job when curl, tar and gzip
+        # are already installed: the package manager's own exit status is only
+        # fatal if a tool is still missing afterwards.
         run: |
-          if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq curl ca-certificates; fi
-          if command -v dnf >/dev/null; then dnf install -y -q curl tar gzip findutils; fi
-          if command -v pacman >/dev/null; then pacman -Sy --noconfirm --needed curl tar gzip; fi
-          if command -v zypper >/dev/null; then zypper --non-interactive install curl tar gzip; fi
+          if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq curl ca-certificates || true; fi
+          if command -v dnf >/dev/null; then dnf install -y -q curl tar gzip findutils || true; fi
+          if command -v pacman >/dev/null; then pacman -Sy --noconfirm --needed curl tar gzip || true; fi
+          if command -v zypper >/dev/null; then zypper --non-interactive install curl tar gzip || true; fi
+          for tool in curl tar gzip; do
+            command -v "$tool" >/dev/null || { echo "$tool is missing and could not be installed"; exit 1; }
+          done
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: tdm-x86_64-linux, path: artifact }
