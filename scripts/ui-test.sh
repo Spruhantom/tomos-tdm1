@@ -91,6 +91,22 @@ expect_power_refused() { # $1 = log: disabled, and the tooltip says why
   done
 }
 
+# The freeze has to be visible in both directions: for every button, a
+# sensitive=false line must be followed later by a sensitive=true one.
+expect_power_frozen_then_back() { # $1 = log
+  local action frozen back
+  for action in suspend reboot power-off; do
+    frozen=$(grep -n "org.freedesktop.login1.$action) sensitive=false " "$1" | head -1 | cut -d: -f1)
+    back=$(grep -n "org.freedesktop.login1.$action) sensitive=true " "$1" | tail -1 | cut -d: -f1)
+    if [ -z "$frozen" ] || [ -z "$back" ] || [ "$back" -le "$frozen" ]; then
+      echo "the $action button did not freeze and then come back:"
+      grep -F "org.freedesktop.login1.$action" "$1"
+      return 1
+    fi
+    echo "  $action: frozen while signing in, enabled again after it failed"
+  done
+}
+
 polkit_rule() { # $1 = allow|deny, for this user only
   local result
   [ "$1" = allow ] && result=YES || result=NO
@@ -194,10 +210,12 @@ kill "$g" 2>/dev/null || true
 g=
 sleep 1
 
-echo "=== enabled when polkit allows it, frozen during a sign-in ==="
+echo "=== enabled when polkit allows it, frozen during a sign-in, back after it fails ==="
 polkit_rule allow || { echo "cannot write a polkit rule"; exit 1; }
 wait_polkit allows || { echo "polkit did not allow org.freedesktop.login1.power-off"; exit 1; }
-python3 scripts/fake-greetd.py "$work/freeze.sock" hang >> "$work/mock.log" 2>&1 &
+# `reject` holds the answer for five seconds, then refuses the password: the
+# buttons must be frozen in the meantime and enabled again once it fails.
+python3 scripts/fake-greetd.py "$work/freeze.sock" reject >> "$work/mock.log" 2>&1 &
 mock=$!
 for _ in $(seq 1 50); do [ -S "$work/freeze.sock" ] && break; sleep 0.1; done
 TDM_CONFIG=$work/conf TDM_STATE=$work/state TDM_TRACE_UI=1 GREETD_SOCK=$work/freeze.sock \
@@ -209,8 +227,10 @@ win=$(win_now)
 xdotool windowfocus "$win"
 xdotool type --delay 30 'secret'
 xdotool key Return
-wait_for 'status: Starting your desktop' "$work/freeze.log" 20 || { cat "$work/freeze.log"; echo "the sign-in never reached Starting"; exit 1; }
+wait_for 'status: Signing in' "$work/freeze.log" 10 || { cat "$work/freeze.log"; echo "the sign-in never started"; exit 1; }
 expect_power "$work/freeze.log" false || { cat "$work/freeze.log"; exit 1; }
+wait_for 'Wrong username or password' "$work/freeze.log" 20 || { cat "$work/freeze.log"; echo "the refused sign-in was not reported"; exit 1; }
+expect_power_frozen_then_back "$work/freeze.log" || { cat "$work/freeze.log"; exit 1; }
 
 echo "all virtual-screen checks passed"
 kill "$g" "$mock" 2>/dev/null || true

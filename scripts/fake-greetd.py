@@ -5,6 +5,8 @@ The greeter speaks greetd's protocol: a native-endian u32 length, then JSON.
 Mode `hang` accepts the sign-in and then never answers `start_session`, which
 is what a desktop that hangs instead of exiting looks like from the greeter's
 side. Mode `start` answers it, so the greeter exits as it would on a real login.
+Mode `reject` waits a few seconds and then refuses the password, so the greeter
+spends a moment with a sign-in in flight before it comes back with the error.
 """
 import json
 import os
@@ -54,8 +56,18 @@ def main():
                 break
             kind = request.get("type")
             if kind == "create_session":
-                # No auth messages, so the greeter goes straight to "Starting".
-                send(conn, {"type": "success"})
+                if mode == "reject":
+                    # Long enough for the UI test to see the screen while the
+                    # sign-in is still in flight.
+                    time.sleep(5)
+                    send(conn, {
+                        "type": "error",
+                        "error_type": "auth_error",
+                        "description": "pam_authenticate: Authentication failure",
+                    })
+                else:
+                    # No auth messages, so the greeter goes straight to "Starting".
+                    send(conn, {"type": "success"})
             elif kind == "start_session":
                 if mode != "start":
                     # Never answer: the desktop never starts.
