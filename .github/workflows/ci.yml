@@ -66,7 +66,7 @@ jobs:
 
           Xvfb :99 -screen 0 1280x800x24 > xvfb.log 2>&1 &
           xvfb=$!
-          trap 'kill $xvfb 2>/dev/null; kill ${g:-} ${mock:-} 2>/dev/null; true' EXIT
+          trap 'kill $xvfb 2>/dev/null || true; kill ${g:-} ${mock:-} 2>/dev/null || true' EXIT
           sleep 1
           # No a11y bus here; GTK otherwise waits for one on every window.
           export DISPLAY=:99 GSK_RENDERER=cairo TDM_WINDOWED=1 GTK_A11Y=none
@@ -90,7 +90,7 @@ jobs:
           xdotool windowfocus "$win"
           xdotool key space
           wait_brightness min 0.30 20 ui/woken.png || { cat ui/blank.log; echo "a key press did not wake the screen"; exit 1; }
-          kill "$g" 2>/dev/null; g=
+          kill "$g" 2>/dev/null || true; g=
           sleep 1
 
           echo "=== the 45s notice when the desktop never starts ==="
@@ -114,8 +114,10 @@ jobs:
           grep -q 'The desktop is taking unusually long to start' ui/stuck.log || { cat ui/stuck.log; echo "no stuck-session notice after 45 seconds"; exit 1; }
           kill -0 "$g" || { echo "the greeter died while waiting"; exit 1; }
           cat ui/stuck.log
-          kill "$g" 2>/dev/null; g=
-          kill "$mock" 2>/dev/null; mock=
+          # Every assertion has passed; stop the two processes and leave.
+          set +e
+          kill "$g" "$mock" 2>/dev/null
+          exit 0
 
       - name: Check the login screen configuration
         run: |
