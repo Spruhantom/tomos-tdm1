@@ -7,8 +7,8 @@
 # safe mode, which ignores /etc/tdm/greeter.conf. The machine keeps a login
 # screen instead of ending up in a greetd restart loop with no way in.
 #
-# The last crash is kept in /var/lib/tdm/greeter.log (and the run before it in
-# greeter.log.previous), readable from a text console.
+# The last crashes are kept in /var/lib/tdm/greeter.log, moved to
+# greeter.log.previous once it passes 64 KB, readable from a text console.
 #
 # Tunables (environment): TDM_GREETER, TDM_CAGE, TDM_STATE, TDM_FAST_FAIL,
 # TDM_FAILS_BEFORE_SAFE, TDM_FAILS_BEFORE_SLOW, TDM_DELAY, TDM_DELAY_SAFE,
@@ -74,7 +74,13 @@ while :; do
   [ "$stage" -ge 1 ] && extra="--safe-mode"
 
   if [ -n "$LOG" ]; then
-    [ -f "$LOG" ] && mv -f "$LOG" "$LOG.previous" 2>/dev/null
+    # Rotate on size rather than on every attempt: a rename between two
+    # restarts can be cut short by the kill that ends this script, which would
+    # leave no log at all. 64 KB is plenty for a crash.
+    size=$(wc -c <"$LOG" 2>/dev/null | tr -d ' ') || size=0
+    if [ "${size:-0}" -gt 65536 ]; then
+      mv -f "$LOG" "$LOG.previous" 2>/dev/null
+    fi
     printf 'tdm-session: starting the greeter (stage %s)\n' "$stage" >>"$LOG"
   fi
 

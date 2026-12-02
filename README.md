@@ -138,7 +138,7 @@ systemd ─► greetd.service (display-manager.service, VT 7)
 | `/usr/bin/tdm-greeter` | the greeter |
 | `/usr/bin/tdm-session` | keeps the greeter alive and falls back to safe mode |
 | `/usr/bin/tdm` | the command-line helper |
-| `/var/lib/tdm/greeter.log` | how the greeter last exited (previous run in `.previous`) |
+| `/var/lib/tdm/greeter.log` | how the greeter last exited (moved to `.previous` once it passes 64 KB) |
 | `/usr/bin/tomos-dm` | Tom OS: switch between TDM and ly |
 | `/etc/greetd/config.toml` | runs `cage … tdm-greeter` on VT 7 |
 | `/etc/tdm/greeter.conf` | your settings |
