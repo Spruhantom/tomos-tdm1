@@ -12,7 +12,7 @@ jobs:
       - name: Build tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev pkg-config xvfb cage
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev pkg-config xvfb cage xinit policykit-1 dbus
           rustup toolchain install stable --profile minimal
           cargo --version
       - name: Test
