@@ -105,6 +105,15 @@ pub struct Config {
     pub blank_after: u64,
     /// Start the greeter with the accessibility bridge enabled.
     pub accessibility: bool,
+    /// XKB layout(s) for the login screen and the desktop, e.g. `us` or
+    /// `us:intl`, `ru,us`. Empty leaves the system default alone.
+    pub keyboard_layout: String,
+    /// Output cage puts the login screen on: an output name, `last` or `first`.
+    /// Empty uses cage's own default.
+    pub output: String,
+    /// Return to the login screen when a sign-in sits in `Starting` for too
+    /// long, instead of leaving the notice up until someone switches to a TTY.
+    pub stuck_retry: bool,
     pub clock_format: String,
     pub date_format: String,
     /// Size of the whole screen: `auto` follows the monitor, a number is fixed.
@@ -130,6 +139,9 @@ impl Default for Config {
             show_power: true,
             blank_after: 0,
             accessibility: false,
+            keyboard_layout: String::new(),
+            output: String::new(),
+            stuck_retry: false,
             clock_format: "%H:%M".to_owned(),
             date_format: "%A %e %B".to_owned(),
             scale: Scale::Auto,
@@ -152,6 +164,23 @@ fn non_empty(value: &str) -> Option<String> {
 }
 
 impl Config {
+    /// `XKB_DEFAULT_LAYOUT`/`VARIANT` for the desktop session, so it starts in
+    /// the same layout the password was typed in.
+    pub fn xkb_environment(&self) -> Vec<String> {
+        if self.keyboard_layout.is_empty() {
+            return Vec::new();
+        }
+        let (layout, variant) = match self.keyboard_layout.split_once(':') {
+            Some((layout, variant)) => (layout, variant),
+            None => (self.keyboard_layout.as_str(), ""),
+        };
+        let mut env = vec![format!("XKB_DEFAULT_LAYOUT={layout}")];
+        if !variant.is_empty() {
+            env.push(format!("XKB_DEFAULT_VARIANT={variant}"));
+        }
+        env
+    }
+
     pub fn parse(contents: &str) -> Self {
         let mut config = Self::default();
         for raw in contents.lines() {
@@ -184,6 +213,25 @@ impl Config {
                 }
                 "accessibility" => {
                     config.accessibility = parse_bool(value, config.accessibility)
+                }
+                "keyboard_layout" => {
+                    // Only xkb-safe characters: this string ends up in the
+                    // greetd command's environment.
+                    config.keyboard_layout = non_empty(value)
+                        .filter(|value| {
+                            value
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '-' | '_' | ':'))
+                        })
+                        .unwrap_or_default();
+                }
+                "stuck_retry" => config.stuck_retry = parse_bool(value, config.stuck_retry),
+                "output" => {
+                    config.output = non_empty(value)
+                        .filter(|value| {
+                            value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                        })
+                        .unwrap_or_default();
                 }
                 "clock_format" => config.clock_format = non_empty(value).unwrap_or(config.clock_format),
                 "date_format" => config.date_format = non_empty(value).unwrap_or(config.date_format),
@@ -293,6 +341,28 @@ mod tests {
             [PathBuf::from("/opt/share"), PathBuf::from("/usr/local/share")]
         );
         assert!(Config::parse("session_dirs =\n").session_dirs.is_empty());
+    }
+
+    #[test]
+    fn reads_the_keyboard_layout_and_output() {
+        let c = Config::parse("keyboard_layout = us:intl\noutput = HDMI-A-1\n");
+        assert_eq!(c.keyboard_layout, "us:intl");
+        assert_eq!(c.output, "HDMI-A-1");
+        assert_eq!(
+            c.xkb_environment(),
+            ["XKB_DEFAULT_LAYOUT=us", "XKB_DEFAULT_VARIANT=intl"]
+        );
+        // A shell-metacharacter layout or output would end up in a command
+        // line, so it is dropped instead of escaped.
+        let bad = Config::parse("keyboard_layout = us;reboot\noutput = $(id)\n");
+        assert!(bad.keyboard_layout.is_empty());
+        assert!(bad.output.is_empty());
+        assert!(bad.xkb_environment().is_empty());
+        // Multiple layouts are passed through as xkb expects them.
+        let multi = Config::parse("keyboard_layout = ru,us\n");
+        assert_eq!(multi.xkb_environment(), ["XKB_DEFAULT_LAYOUT=ru,us"]);
+        assert!(!Config::parse("").stuck_retry);
+        assert!(Config::parse("stuck_retry = yes\n").stuck_retry);
     }
 
     #[test]

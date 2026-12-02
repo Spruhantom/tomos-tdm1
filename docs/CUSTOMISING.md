@@ -37,7 +37,10 @@ You can preview changes in a window on your own desktop without logging out (see
 | `show_users` | `true` | `true`: choose from a list of accounts. `false`: type the username instead |
 | `show_power` | `true` | Show the Suspend / Restart / Shut down buttons |
 | `blank_after` | `0` | Black the screen after this many idle seconds (any key or mouse movement wakes it). `0` keeps it lit |
-| `accessibility` | `false` | Run the login screen inside a session bus with GTK's at-spi bridge enabled, for a screen reader |
+| `accessibility` | `false` | Run the login screen inside a session bus with GTK's at-spi bridge enabled, and start Orca if it is installed |
+| `keyboard_layout` | not set | XKB layout the password is typed in *and* the one the desktop starts with, e.g. `us`, `de`, `fr:azerty` |
+| `output` | not set | Which screen shows the login screen: a connector name like `HDMI-A-1`, or `last`/`first` (cage's default is `last`) |
+| `stuck_retry` | `false` | After a sign-in has been stuck for 45s, wait 10s more and return to a fresh login screen instead of leaving a dead end |
 | `clock_format` | `%H:%M` | Clock format ([codes below](#clock-and-date-formats)) |
 | `date_format` | `%A %e %B` | Date format |
 | `scale` | `auto` | Size of the whole login screen ([see below](#large-text-and-hidpi-screens)): `auto` follows the monitor, or a number like `1.5` |
@@ -58,6 +61,11 @@ a dim "press any key" hint; any key or mouse movement brings the login screen
 back. It is off by default, because a login screen that dims while someone is
 reading it is more annoying than one that stays lit.
 
+It draws a black overlay; it does not switch the display off and it does not
+save power — the backlight stays on. That is the honest description of what
+the setting does, and on a laptop the panel can still glow faintly in a dark
+room.
+
 ### Accessibility
 
 `accessibility = true` starts the whole kiosk inside a private session bus with
@@ -68,7 +76,94 @@ not exist at the login screen; leave the option off unless you need it. The
 session supervisor reads this setting, so a change takes effect at the next
 login screen.
 
-`tdm check` prints whether accessibility and blanking are on.
+If Orca is installed, the supervisor starts it inside the greeter's session bus
+and stops it when the login screen exits, so it reads the screen without you
+having to launch it from another machine. Without Orca the setting is harmless:
+the bridge is on and nothing talks to it.
+
+`tdm check` prints whether accessibility and blanking are on, and whether a
+screen reader is installed.
+
+### Keyboard layout
+
+```ini
+keyboard_layout = de:nodeadkeys
+```
+
+The value is `layout` or `layout:variant`, in the names `xkb` uses (`us`,
+`gb`, `de`, `fr:azerty`, `us:intl`…). The supervisor exports it as
+`XKB_DEFAULT_LAYOUT` / `XKB_DEFAULT_VARIANT` for the kiosk and passes the same
+variables into the desktop session, so the password is typed in the layout you
+chose and the desktop starts with it too.
+
+There is no layout switcher on the login screen: cage reads the keymap when it
+starts, and a login screen with an unlabelled keyboard on it is worse than one
+in the right layout. Change the file (or run `tdm check`) and the next login
+screen uses the new layout.
+
+### Which screen shows the login screen
+
+```ini
+output = HDMI-A-1
+```
+
+With a laptop and an external monitor, cage picks the last output it finds by
+default, which is not always the one you are looking at. Name the connector
+(`ls /sys/class/drm` lists them, without the `card0-` prefix) or use `first`.
+`tdm check` prints what is configured.
+
+### If a sign-in gets stuck
+
+```ini
+stuck_retry = true
+```
+
+When the desktop never starts, the login screen already says so after 45
+seconds. With `stuck_retry` on, it waits ten more seconds and then quits —
+greetd, which only starts a session once the greeter has exited, starts a fresh
+login screen. That is the clean way back without a text console.
+
+It is off by default because quitting throws away the sign-in: a desktop that
+is merely slow (a first login that compiles shaders, say) would be abandoned
+just as it was about to appear. Turn it on when "wait for ever" is the worse
+outcome.
+
+### Power, restart and firmware from a script
+
+```sh
+tdm power suspend      # the same request as the Suspend button
+tdm power hibernate
+tdm power reboot
+tdm power poweroff
+tdm power firmware     # reboot into the firmware setup screen
+```
+
+These go through the same polkit check as the buttons, so from an SSH session
+they ask for authorisation like any other power request. `firmware` needs
+systemd 254 or newer and a machine that can enter its setup screen (UEFI
+mostly); where it cannot, the answer is an error, not a silent reboot.
+
+### When the compositor cannot start
+
+If `cage` keeps failing (a driver regression, a GPU that cannot start the
+compositor), `tdm-session` tries the login screen under X11 with `xinit` before
+giving up, after the safe-mode stage has failed too. The screen looks the same;
+the difference is only in the log. It is a last resort, not a setting.
+
+### Upgrades and your greetd config
+
+By default the installer replaces `/etc/greetd/config.toml` and keeps the old
+one as `config.toml.before-tdm-upgrade`. If you have edited it — extra
+`[[terminal]]` blocks, another VT, a different command — run the installer with
+`--keep-greetd-config` instead: the file stays, and `tdm migrate` only rewrites
+the TDM command inside it. If the config does not start TDM at all, the
+installer leaves it alone and says so.
+
+### Translating the login screen
+
+The strings live in the code in English and can be overridden with a catalogue
+file; see [TRANSLATING.md](TRANSLATING.md). Missing translations fall back to
+English, so a partial catalogue is safe.
 
 ## Themes
 

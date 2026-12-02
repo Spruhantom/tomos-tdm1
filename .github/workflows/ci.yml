@@ -60,6 +60,30 @@ jobs:
           grep -q 'safe mode' supervisor.log
           grep -q 'tomos-dm previous' supervisor.log
           test -s /tmp/tdm-sup/greeter.log
+      - name: The supervisor keeps the layout, the output and the screen reader, and falls back to X11
+        run: |
+          work=$(mktemp -d)
+          mkdir -p "$work/bin" "$work/state"
+          printf '#!/bin/sh\necho "cage: $*" >> "$TDM_TEST_DIR/calls.txt"\nenv | grep -E "^XKB_DEFAULT" >> "$TDM_TEST_DIR/xkb.txt" 2>/dev/null || true\nexit 1\n' > "$work/bin/cage"
+          printf '#!/bin/sh\necho "xinit: $*" >> "$TDM_TEST_DIR/calls.txt"\nexit 1\n' > "$work/bin/xinit"
+          printf '#!/bin/sh\necho "orca $*" >> "$TDM_TEST_DIR/orca.txt"\nsleep 30\n' > "$work/bin/orca"
+          chmod +x "$work/bin/"*
+          printf 'keyboard_layout = us:intl\noutput = HDMI-A-1\naccessibility = true\n' > "$work/greeter.conf"
+          PATH="$work/bin:$PATH" TDM_TEST_DIR=$work \
+          TDM_CONFIG=$work/greeter.conf TDM_CAGE=$work/bin/cage TDM_GREETER=/bin/true TDM_STATE=$work/state \
+          TDM_FAST_FAIL=0 TDM_FAILS_BEFORE_SAFE=2 TDM_FAILS_BEFORE_SLOW=3 TDM_FAILS_BEFORE_X11=4 \
+          TDM_DELAY=0 TDM_DELAY_SAFE=0 TDM_DELAY_SLOW=0 \
+            timeout 4 ./data/tdm-session 2> "$work/supervisor.log" || true
+          sort -u "$work/supervisor.log" | head -20
+          grep -q 'keyboard layout us:intl' "$work/supervisor.log"
+          grep -q 'login screen on output HDMI-A-1' "$work/supervisor.log"
+          grep -q '^cage: -s -m HDMI-A-1' "$work/calls.txt"
+          grep -q 'XKB_DEFAULT_LAYOUT=us' "$work/xkb.txt"
+          grep -q 'XKB_DEFAULT_VARIANT=intl' "$work/xkb.txt"
+          test -s "$work/orca.txt"
+          grep -q 'trying the login screen on X11' "$work/supervisor.log"
+          grep -q '^xinit: /bin/true' "$work/calls.txt"
+
       - name: The commands the greeter calls exist (systemd drift)
         run: scripts/check-commands.sh --strict
       - name: Package
@@ -167,6 +191,15 @@ jobs:
           grep -q 'KEEP ME' /etc/tdm/greeter.conf
           tdm check | grep -q 'tdm-session (crash supervisor active)'
           tdm-greeter --check
+      - name: A customised greetd config survives --keep-greetd-config
+        run: |
+          echo '# my own note' >> /etc/greetd/config.toml
+          TDM_TARBALL=$PWD/artifact/tdm-x86_64-linux.tar.gz bash install.sh --yes --keep-greetd-config
+          grep -q '# my own note' /etc/greetd/config.toml
+          grep -q tdm-session /etc/greetd/config.toml
+          test -f /etc/greetd/config.toml.before-tdm-upgrade
+          tdm check | grep -q 'tdm-session (crash supervisor active)'
+
       - name: tdm migrate is idempotent
         run: |
           cp /etc/greetd/config.toml /tmp/greetd-now

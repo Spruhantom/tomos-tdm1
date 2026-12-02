@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tdm::config::{Config, Theme};
 use tdm::greetd::{self, Event, LoginRequest, Reply};
+use tdm::i18n::t;
 use tdm::power::{self, Action};
 use tdm::session::{self, Session};
 use tdm::state::State;
@@ -447,7 +448,8 @@ impl Ui {
         self.session_dropdown.set_sensitive(!busy && !self.sessions.is_empty());
         self.cancel.set_visible(busy);
         self.signin.set_sensitive(!busy && !self.sessions.is_empty());
-        self.signin.set_label(if busy { "SIGNING IN…" } else { "SIGN IN" });
+        self.signin
+            .set_label(if busy { t("SIGNING IN…") } else { t("SIGN IN") });
         // Suspend/restart/shut down must not fire while PAM is mid-conversation.
         for power in &self.power_buttons {
             power.button.set_sensitive(!busy && power.allowed);
@@ -492,18 +494,21 @@ impl Ui {
                 return;
             }
         };
+        // The desktop starts in the layout the password was typed in.
+        let mut env = session.environment();
+        env.extend(self.config.xkb_environment());
         let request = LoginRequest {
             username: username.clone(),
             password: self.password.text().to_string(),
             command: session.launch_command(),
-            env: session.environment(),
+            env,
         };
         self.password.set_text("");
         *self.pending.borrow_mut() = Some((username, session.name.clone()));
         let (reply_tx, reply_rx) = mpsc::channel();
         *self.reply_tx.borrow_mut() = Some(reply_tx);
         self.set_busy(true);
-        set_status(&self.status, "Signing in…", "busy");
+        set_status(&self.status, t("Signing in…"), "busy");
         let events = self.event_tx.clone();
         thread::spawn(move || greetd::login(&socket, request, &events, &reply_rx));
     }
@@ -554,20 +559,39 @@ impl Ui {
                 if let Some((user, session)) = attempt {
                     self.update_state(|state| state.begin_attempt(&user, &session));
                 }
-                set_status(&self.status, "Starting your desktop…", "busy");
+                set_status(&self.status, t("Starting your desktop…"), "busy");
                 // A desktop that hangs instead of exiting would otherwise leave
                 // this message up for ever; say so after a while.
                 self.clear_watchdog();
                 let weak = Rc::downgrade(self);
+                let app = app.clone();
                 let id = glib::timeout_add_seconds_local_once(START_WATCHDOG_SECONDS, move || {
                     if let Some(ui) = weak.upgrade() {
                         *ui.watchdog.borrow_mut() = None;
                         if ui.busy.get() {
                             set_status(
                                 &ui.status,
-                                "The desktop is taking unusually long to start. Press Ctrl+Alt+F2 for a text console, or keep waiting.",
+                                t("The desktop is taking unusually long to start. Press Ctrl+Alt+F2 for a text console, or keep waiting."),
                                 "error",
                             );
+                            // greetd only starts a session once the greeter has
+                            // exited, and restarts a greeter that exits early,
+                            // so quitting returns to a fresh login screen.
+                            if ui.config.stuck_retry {
+                                let weak = Rc::downgrade(&ui);
+                                let app = app.clone();
+                                glib::timeout_add_seconds_local_once(
+                                    RETRY_AFTER_STUCK_SECONDS,
+                                    move || {
+                                        if let Some(ui) = weak.upgrade() {
+                                            if ui.busy.get() {
+                                                set_status(&ui.status, "Returning to the login screen…", "busy");
+                                                app.quit();
+                                            }
+                                        }
+                                    },
+                                );
+                            }
                         }
                     }
                 });
@@ -594,7 +618,7 @@ impl Ui {
             Event::Cancelled => {
                 self.clear_watchdog();
                 self.set_busy(false);
-                set_status(&self.status, "Sign-in cancelled.", "");
+                set_status(&self.status, t("Sign-in cancelled."), "");
                 self.password.grab_focus();
             }
         }
@@ -604,6 +628,10 @@ impl Ui {
 
 /// How long a sign-in may sit in `Starting` before the screen says it is stuck.
 const START_WATCHDOG_SECONDS: u32 = 45;
+/// How long the stuck notice stays up before returning to the login screen
+/// (`stuck_retry = true`). greetd restarts the greeter once it exits, so this
+/// is a retry rather than a dead end.
+const RETRY_AFTER_STUCK_SECONDS: u32 = 10;
 
 /// A power button, its polkit verdict and the action behind it.
 struct PowerButton {
@@ -615,6 +643,12 @@ struct PowerButton {
 /// With `TDM_TRACE_UI=1`, echo each power button's real state: the virtual
 /// screen test checks "disabled, and the tooltip says why" and "frozen while a
 /// sign-in is in flight" on the widgets themselves, not on pixels.
+fn trace_note(note: &gtk::Label) {
+    if std::env::var_os("TDM_TRACE_UI").is_some() {
+        eprintln!("tdm-greeter: power note: {}", note.text());
+    }
+}
+
 fn trace_power_buttons(buttons: &[PowerButton]) {
     if std::env::var_os("TDM_TRACE_UI").is_none() {
         return;
@@ -849,7 +883,7 @@ fn build(app: &gtk::Application, safe: bool) {
 
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     actions.set_margin_top(10);
-    let signin = gtk::Button::with_label("SIGN IN");
+    let signin = gtk::Button::with_label(t("SIGN IN"));
     signin.add_css_class("tdm-signin");
     signin.set_hexpand(true);
     signin.set_sensitive(!sessions.is_empty());
@@ -914,6 +948,17 @@ fn build(app: &gtk::Application, safe: bool) {
             power_buttons.push(PowerButton { button, allowed, action });
         }
         trace_power_buttons(&power_buttons);
+
+        // An insensitive GTK button does not show its tooltip, so the reason it
+        // is greyed out has to be somewhere a person can actually read.
+        let refused = power_buttons.iter().any(|power| !power.allowed);
+        if refused {
+            power_note.add_css_class("error");
+            power_note.set_text(t(
+                "Power actions are not allowed here (polkit). Hold the power button to switch off, or press Ctrl+Alt+F2.",
+            ));
+            trace_note(&power_note);
+        }
     }
     bottom.append(&power_note);
     let spacer2 = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -929,7 +974,7 @@ fn build(app: &gtk::Application, safe: bool) {
     blank.add_css_class("tdm-blank");
     blank.set_hexpand(true);
     blank.set_vexpand(true);
-    let blank_hint = label("PRESS ANY KEY", "tdm-blank-hint");
+    let blank_hint = label(t("PRESS ANY KEY"), "tdm-blank-hint");
     blank_hint.set_halign(gtk::Align::Center);
     blank_hint.set_valign(gtk::Align::End);
     blank_hint.set_margin_bottom(40);

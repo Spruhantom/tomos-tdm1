@@ -7,6 +7,8 @@
 #   --yes           don't ask before switching the login screen
 #   --no-enable     install TDM but keep the current login screen
 #   --from-source   build from source instead of using the prebuilt release
+#   --keep-greetd-config  keep a customised /etc/greetd/config.toml (it is
+#                   migrated in place instead of being replaced)
 #   --uninstall     remove TDM and switch back to the previous login screen
 #   --help
 #
@@ -22,12 +24,13 @@ SOURCE_URL="${TDM_SOURCE_URL:-https://codeload.github.com/$REPO/tar.gz/refs/head
 STATE_DIR=/var/lib/tdm
 MANIFEST="$STATE_DIR/installed-files"
 
-YES=0 ENABLE=1 FROM_SOURCE=0 ACTION=install
+YES=0 ENABLE=1 FROM_SOURCE=0 KEEP_GREETD=0 ACTION=install
 while [ $# -gt 0 ]; do
   case "$1" in
     -y|--yes) YES=1 ;;
     --no-enable) ENABLE=0 ;;
     --from-source) FROM_SOURCE=1 ;;
+    --keep-greetd-config) KEEP_GREETD=1 ;;
     --uninstall) ACTION=uninstall ;;
     -h|--help) sed -n '2,15p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//' || true
                echo "See https://github.com/$REPO"; exit 0 ;;
@@ -273,7 +276,27 @@ else
   warn "this TDM build has no crash supervisor (tdm-session) - reinstalling the new version adds it"
 fi
 put 755 "$SRC/data/tomos-dm"       /usr/bin/tomos-dm
-put 644 "$WORK/greetd.toml"        /etc/greetd/config.toml
+# Never lose a hand-edited greetd config: keep the previous one next to it,
+# and with --keep-greetd-config leave the file in place and only migrate the
+# TDM command (so extra sessions and tweaks survive an upgrade).
+if as_root test -f /etc/greetd/config.toml; then
+  if ! as_root cmp -s "$WORK/greetd.toml" /etc/greetd/config.toml; then
+    as_root cp -p /etc/greetd/config.toml /etc/greetd/config.toml.before-tdm-upgrade 2>/dev/null || true
+    info "previous greetd config kept as /etc/greetd/config.toml.before-tdm-upgrade"
+  fi
+  if [ "$KEEP_GREETD" = 1 ]; then
+    if as_root grep -qs -e 'tdm-greeter' -e 'tdm-session' /etc/greetd/config.toml; then
+      as_root /usr/bin/tdm migrate >/dev/null 2>&1 || warn "could not update the greetd command; run 'sudo tdm migrate'"
+      info "kept your /etc/greetd/config.toml"
+    else
+      warn "your /etc/greetd/config.toml does not start TDM; leaving it alone"
+    fi
+  fi
+fi
+# --keep-greetd-config only means something when there is a config to keep.
+if [ "$KEEP_GREETD" = 0 ] || ! as_root test -f /etc/greetd/config.toml; then
+  put 644 "$WORK/greetd.toml"      /etc/greetd/config.toml
+fi
 put 644 "$SRC/data/greeter.conf"   /etc/tdm/greeter.conf settings
 put 644 "$WORK/tdm.tmpfiles"       /usr/lib/tmpfiles.d/tdm.conf
 put 644 "$WORK/polkit.rules"       /etc/polkit-1/rules.d/50-tdm-greeter.rules

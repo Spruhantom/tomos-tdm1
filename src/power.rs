@@ -20,8 +20,11 @@ use std::process::Command;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Suspend,
+    Hibernate,
     Reboot,
     PowerOff,
+    /// Restart into the firmware setup screen (UEFI).
+    Firmware,
 }
 
 impl Action {
@@ -29,17 +32,31 @@ impl Action {
     pub fn verb(self) -> &'static str {
         match self {
             Self::Suspend => "suspend",
+            Self::Hibernate => "hibernate",
             Self::Reboot => "reboot",
             Self::PowerOff => "poweroff",
+            // The firmware screen is a reboot with an extra flag; see `args`.
+            Self::Firmware => "reboot",
         }
+    }
+
+    /// The arguments that follow the program name.
+    fn args(self) -> Vec<String> {
+        let mut args = vec!["--no-ask-password".to_owned(), self.verb().to_owned()];
+        if self == Self::Firmware {
+            args.push("--firmware-setup".to_owned());
+        }
+        args
     }
 
     /// The button text, also used in status messages.
     pub fn label(self) -> &'static str {
         match self {
             Self::Suspend => "Suspend",
+            Self::Hibernate => "Hibernate",
             Self::Reboot => "Restart",
             Self::PowerOff => "Shut down",
+            Self::Firmware => "Reboot to firmware",
         }
     }
 
@@ -47,16 +64,20 @@ impl Action {
     pub fn polkit_action(self) -> &'static str {
         match self {
             Self::Suspend => "org.freedesktop.login1.suspend",
+            Self::Hibernate => "org.freedesktop.login1.hibernate",
             Self::Reboot => "org.freedesktop.login1.reboot",
             Self::PowerOff => "org.freedesktop.login1.power-off",
+            Self::Firmware => "org.freedesktop.login1.reboot",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "suspend" => Some(Self::Suspend),
+            "suspend" | "sleep" => Some(Self::Suspend),
+            "hibernate" | "hibernate-now" => Some(Self::Hibernate),
             "reboot" | "restart" => Some(Self::Reboot),
             "poweroff" | "power-off" | "shutdown" | "shut-down" => Some(Self::PowerOff),
+            "firmware" | "firmware-setup" | "bios" | "uefi" => Some(Self::Firmware),
             _ => None,
         }
     }
@@ -65,11 +86,9 @@ impl Action {
 /// The commands to try, in order: `systemctl` by absolute path, then by name,
 /// then the same for `loginctl`.
 pub fn candidates(action: Action) -> Vec<(String, Vec<String>)> {
-    let verb = action.verb();
-    let args = || vec!["--no-ask-password".to_owned(), verb.to_owned()];
     ["/usr/bin/systemctl", "/bin/systemctl", "systemctl", "/usr/bin/loginctl", "/bin/loginctl", "loginctl"]
         .iter()
-        .map(|program| ((*program).to_owned(), args()))
+        .map(|program| ((*program).to_owned(), action.args()))
         .collect()
 }
 
@@ -227,6 +246,12 @@ mod tests {
     fn parses_action_names() {
         assert_eq!(Action::from_name("restart"), Some(Action::Reboot));
         assert_eq!(Action::from_name("shutdown"), Some(Action::PowerOff));
-        assert_eq!(Action::from_name("hibernate"), None);
+        assert_eq!(Action::from_name("hibernate"), Some(Action::Hibernate));
+        assert_eq!(Action::from_name("bios"), Some(Action::Firmware));
+        assert_eq!(
+            Action::Firmware.args(),
+            ["--no-ask-password", "reboot", "--firmware-setup"]
+        );
+        assert_eq!(Action::Hibernate.args(), ["--no-ask-password", "hibernate"]);
     }
 }

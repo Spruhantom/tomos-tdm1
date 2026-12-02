@@ -1,4 +1,5 @@
 use tdm::config::Config;
+use tdm::power;
 use tdm::session::{self, discover_sessions};
 use tdm::users::discover_users;
 use std::env;
@@ -88,6 +89,123 @@ fn power_rule_status(rules: &str, user: Option<&str>) -> String {
     }
 }
 
+/// The screen reader the supervisor starts when `accessibility = true`.
+fn screen_reader() -> Option<&'static str> {
+    ["/usr/bin/orca", "/usr/local/bin/orca"]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).is_file())
+}
+
+/// The first line of a file, e.g. `/proc/version`.
+fn first_line(path: &str) -> String {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.lines().next().map(|line| line.trim().to_owned()))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// An executable on `PATH`.
+fn command_path(name: &str) -> Option<String> {
+    let path = env::var_os("PATH")?;
+    env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+        .map(|candidate| candidate.display().to_string())
+}
+
+/// The last `lines` lines of a file, or a note that it is not there.
+fn tail(path: &str, lines: usize) -> String {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => {
+            let all: Vec<&str> = contents.lines().collect();
+            all[all.len().saturating_sub(lines)..].join("\n")
+        }
+        Err(_) => "(not present)".to_owned(),
+    }
+}
+
+/// `tdm doctor`: the facts a bug report needs, in one text blob. Nothing secret
+/// is included — the greeter config holds settings, the crash log holds GTK
+/// and greeter output, and no password is ever written anywhere.
+fn doctor_report() -> String {
+    use std::fmt::Write as _;
+    let config = Config::load();
+    let greetd_path = "/etc/greetd/config.toml";
+    let greetd = std::fs::read_to_string(greetd_path).unwrap_or_default();
+    let mut report = String::new();
+    let _ = writeln!(report, "TomOS Display Manager {} - diagnostics", tdm::VERSION);
+    let _ = writeln!(report, "kernel:        {}", first_line("/proc/version"));
+    let _ = writeln!(
+        report,
+        "greetd:        {}",
+        if greetd.contains("tdm-session") {
+            "tdm-session (supervised)"
+        } else if greetd.contains("tdm-greeter") {
+            "tdm-greeter directly - run 'tdm migrate'"
+        } else if greetd.is_empty() {
+            "no /etc/greetd/config.toml"
+        } else {
+            "not TDM"
+        }
+    );
+    for tool in ["cage", "dbus-run-session", "startx", "pkcheck", "systemctl"] {
+        let _ = writeln!(
+            report,
+            "{:<14} {}",
+            format!("{tool}:"),
+            command_path(tool).unwrap_or_else(|| "not found".to_owned())
+        );
+    }
+    let (sessions, warnings) = discover_sessions(&config.session_dirs);
+    let _ = writeln!(report, "sessions:      {} ({})", sessions.len(), warnings.len());
+    let _ = writeln!(report, "theme:         {:?}", config.theme);
+    let _ = writeln!(
+        report,
+        "keyboard:      {}",
+        if config.keyboard_layout.is_empty() { "system default" } else { &config.keyboard_layout }
+    );
+    let _ = writeln!(
+        report,
+        "output:        {}",
+        if config.output.is_empty() { "cage default" } else { &config.output }
+    );
+    let _ = writeln!(report, "blank_after:   {}", config.blank_after);
+    let _ = writeln!(report, "accessibility: {}", config.accessibility);
+    let _ = writeln!(report, "stuck_retry:   {}", config.stuck_retry);
+    let _ = writeln!(
+        report,
+        "screen reader: {}",
+        screen_reader().unwrap_or("none installed")
+    );
+    for action in [power::Action::Suspend, power::Action::Reboot, power::Action::PowerOff] {
+        let _ = writeln!(
+            report,
+            "polkit {:<45} {:?}",
+            action.polkit_action(),
+            power::authorization(action)
+        );
+    }
+    let _ = writeln!(
+        report,
+        "\n--- {greetd_path} ---\n{}",
+        if greetd.is_empty() { "(not present)".to_owned() } else { greetd }
+    );
+    let _ = writeln!(
+        report,
+        "\n--- /etc/tdm/greeter.conf ---\n{}",
+        std::fs::read_to_string("/etc/tdm/greeter.conf")
+            .unwrap_or_else(|_| "(not present)".to_owned())
+    );
+    for path in ["/var/lib/tdm/greeter.log", "/var/lib/tdm/greeter.log.previous"] {
+        let _ = writeln!(report, "\n--- {path} (last 40 lines) ---\n{}", tail(path, 40));
+    }
+    let _ = writeln!(
+        report,
+        "\nNo passwords or tokens are in this report: greeter.conf is settings only and the crash log is greeter output."
+    );
+    report
+}
+
 fn print_help() {
     out!("TomOS Display Manager (tdm) {}", tdm::VERSION);
     out!();
@@ -100,6 +218,8 @@ fn print_help() {
     out!("    config           Show the effective greeter configuration");
     out!("    check            Check sessions, greeter config and greetd setup");
     out!("    migrate          Point greetd at the crash supervisor (needs sudo)");
+    out!("    power <action>   suspend | hibernate | reboot | poweroff | firmware");
+    out!("    doctor           Print a bug-report bundle (settings, logs, verdicts)");
     out!("    version          Print version information");
     out!("    help             Show this help");
 }
@@ -163,6 +283,18 @@ fn run() -> Result<(), String> {
                 }
             }
         }
+        "power" => {
+            let name = env::args().nth(2).unwrap_or_default();
+            let action = power::Action::from_name(&name).ok_or_else(|| {
+                format!("unknown action '{name}': try suspend, hibernate, reboot, poweroff or firmware")
+            })?;
+            let outcome = power::perform(action);
+            if !outcome.success {
+                return Err(outcome.detail);
+            }
+            out!("{} requested.", action.label());
+        }
+        "doctor" => out!("{}", doctor_report()),
         "check" => {
             let config = Config::load();
             for (directory, kind) in session::search_dirs(&config.session_dirs) {
@@ -206,7 +338,38 @@ fn run() -> Result<(), String> {
                 if config.blank_after == 0 {
                     "off".to_owned()
                 } else {
-                    format!("after {}s", config.blank_after)
+                    format!("after {}s (black overlay; the backlight stays on)", config.blank_after)
+                }
+            );
+            out!(
+                "Stuck-sign-in recovery:    {}",
+                if config.stuck_retry {
+                    "on (returns to the login screen)"
+                } else {
+                    "off (stuck_retry = true to enable)"
+                }
+            );
+            out!(
+                "Keyboard layout:           {}",
+                if config.keyboard_layout.is_empty() {
+                    "system default".to_owned()
+                } else {
+                    config.keyboard_layout.clone()
+                }
+            );
+            out!(
+                "Login screen output:       {}",
+                if config.output.is_empty() {
+                    "cage default (last)".to_owned()
+                } else {
+                    config.output.clone()
+                }
+            );
+            out!(
+                "Screen reader:             {}",
+                match screen_reader() {
+                    Some(path) => format!("{path} (started with accessibility = true)"),
+                    None => "none installed (orca is not installed)".to_owned(),
                 }
             );
             out!(
