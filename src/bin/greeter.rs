@@ -389,6 +389,11 @@ fn set_status(status: &gtk::Label, text: &str, kind: &str) {
         status.add_css_class(kind);
     }
     status.set_text(text);
+    // `TDM_TRACE_UI=1` mirrors what the label says on stderr, so the test on a
+    // virtual screen can assert the exact wording without reading pixels.
+    if std::env::var_os("TDM_TRACE_UI").is_some() {
+        eprintln!("tdm-greeter: status: {text}");
+    }
 }
 
 // ───────────────────────────── UI ─────────────────────────────
@@ -892,6 +897,8 @@ fn build(app: &gtk::Application, safe: bool) {
     let last_activity = Rc::new(Cell::new(Instant::now()));
     let blank = gtk::Box::new(gtk::Orientation::Vertical, 0);
     blank.add_css_class("tdm-blank");
+    blank.set_hexpand(true);
+    blank.set_vexpand(true);
     let blank_hint = label("PRESS ANY KEY", "tdm-blank-hint");
     blank_hint.set_halign(gtk::Align::Center);
     blank_hint.set_valign(gtk::Align::End);
