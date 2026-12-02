@@ -5,13 +5,13 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 use tdm::config::{Config, Theme};
 use tdm::greetd::{self, Event, LoginRequest, Reply};
+use tdm::power::{self, Action};
 use tdm::session::{self, Session};
 use tdm::state::State;
 use tdm::users::{self, User};
@@ -557,12 +557,20 @@ impl Ui {
     }
 }
 
-fn power_button(icon: &str, text: &str, action: &'static str, question: &'static str, window: &gtk::ApplicationWindow, status: &gtk::Label) -> gtk::Button {
-    let button = gtk::Button::with_label(&format!("{icon}  {text}"));
+fn power_button(
+    icon: &str,
+    action: Action,
+    question: &'static str,
+    window: &gtk::ApplicationWindow,
+    status: &gtk::Label,
+    note: &gtk::Label,
+) -> gtk::Button {
+    let button = gtk::Button::with_label(&format!("{icon}  {}", action.label()));
     button.add_css_class("tdm-power");
     button.set_tooltip_text(Some(question));
     let window = window.clone();
     let status = status.clone();
+    let note = note.clone();
     button.connect_clicked(move |_| {
         let dialog = gtk::AlertDialog::builder()
             .modal(true)
@@ -572,13 +580,23 @@ fn power_button(icon: &str, text: &str, action: &'static str, question: &'static
             .default_button(1)
             .build();
         let status = status.clone();
+        let note = note.clone();
         dialog.choose(Some(&window), None::<&gio::Cancellable>, move |result| {
-            if result == Ok(1) {
-                match Command::new("loginctl").arg(action).status() {
-                    Ok(s) if s.success() => set_status(&status, "Request accepted…", "busy"),
-                    Ok(s) => set_status(&status, &format!("Power request denied ({s})."), "error"),
-                    Err(e) => set_status(&status, &format!("Could not run loginctl: {e}"), "error"),
-                }
+            if result != Ok(1) {
+                return;
+            }
+            // Report next to the buttons, not only in the card: a refused
+            // request used to look like a dead button.
+            let outcome = power::perform(action);
+            if outcome.success {
+                set_status(&status, &format!("{} requested…", action.label()), "busy");
+                note.set_text(&format!("{} requested.", action.label()));
+                note.remove_css_class("error");
+            } else {
+                eprintln!("tdm-greeter: {} failed: {}", action.label(), outcome.detail);
+                set_status(&status, &format!("{} failed: {}", action.label(), outcome.detail), "error");
+                note.set_text(&format!("{} failed: {}", action.label(), outcome.detail));
+                note.add_css_class("error");
             }
         });
     });
@@ -795,11 +813,16 @@ fn build(app: &gtk::Application, safe: bool) {
     // Bottom bar
     let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     bottom.add_css_class("tdm-bar");
+    // What a power request did, shown right next to the buttons.
+    let power_note = label("", "tdm-status");
+    power_note.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    power_note.set_max_width_chars(72);
     if config.show_power {
-        bottom.append(&power_button("\u{f186}", "Suspend", "suspend", "Suspend this computer?", &window, &status));
-        bottom.append(&power_button("\u{f0e2}", "Restart", "reboot", "Restart this computer?", &window, &status));
-        bottom.append(&power_button("\u{f011}", "Shut down", "poweroff", "Shut down this computer?", &window, &status));
+        bottom.append(&power_button("\u{f186}", Action::Suspend, "Suspend this computer?", &window, &status, &power_note));
+        bottom.append(&power_button("\u{f0e2}", Action::Reboot, "Restart this computer?", &window, &status, &power_note));
+        bottom.append(&power_button("\u{f011}", Action::PowerOff, "Shut down this computer?", &window, &status, &power_note));
     }
+    bottom.append(&power_note);
     let spacer2 = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer2.set_hexpand(true);
     bottom.append(&spacer2);

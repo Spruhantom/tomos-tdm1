@@ -60,7 +60,7 @@ You need GTK 4.12 or newer and systemd. The prebuilt binary is for x86_64; on ot
 - **Four themes**: `neon`, `dark`, `light` and `high-contrast`, plus your own CSS on top.
 - **Readable on any screen**: `scale = auto` draws the login screen at the monitor's scale factor, so a HiDPI laptop is not stuck with a tiny login screen; a number overrides it.
 - **Clear messages**: "Wrong username or password.", a Caps Lock warning, and Escape to cancel.
-- **Power buttons** with a confirmation (Suspend, Restart, Shut down).
+- **Power buttons** with a confirmation (Suspend, Restart, Shut down), asked of logind with `systemctl` (`loginctl`'s power verbs are gone from systemd 255 on Debian/Ubuntu) and allowed by the bundled polkit rule. The result — including a refusal — is shown next to the buttons.
 - **Icons everywhere**: the bolt, user, desktop, Caps Lock and power icons come from a tiny bundled font ("TDM Icons", 3 KB, from Font Awesome 4.7 under the [SIL OFL](data/fonts/LICENSE-OFL.txt)), so they show correctly on every distro, with or without a Nerd Font.
 - **Safe**: session commands are split into arguments and never run through a shell, greetd messages are size-checked, and the password is cleared straight after each attempt.
 
@@ -158,7 +158,7 @@ Then run `TDM_SOURCE_DIR=$PWD bash install.sh --from-source` to install your bui
 
 Every push runs [GitHub Actions](.github/workflows/ci.yml):
 
-- **Build and unit tests** on Ubuntu 24.04: 59 tests covering settings, users, remembered state, session parsing, full greetd conversations against a mock socket, the theme CSS, the `--check` pre-flight and safe mode. Then the greeter is started on a virtual screen with a custom theme and CSS, and must still be running 8 seconds later; `--check` must accept a working setup and reject a missing stylesheet; and the crash supervisor must restart a failing greeter and switch it to safe mode.
+- **Build and unit tests** on Ubuntu 24.04: 66 tests covering settings, users, remembered state, session parsing, full greetd conversations against a mock socket, the theme CSS, the `--check` pre-flight, safe mode and the power commands. Then the greeter is started on a virtual screen with a custom theme and CSS, and must still be running 8 seconds later; `--check` must accept a working setup and reject a missing stylesheet; and the crash supervisor must restart a failing greeter and switch it to safe mode.
 - **The one-line installer** on clean Ubuntu 24.04, Debian 13, Fedora, Arch and openSUSE Tumbleweed systems. Each one installs, checks every file, the greetd user and that every icon is found in TDM Icons, reinstalls (your settings must survive) and uninstalls.
 - **The build-from-source path** on Ubuntu 24.04. Its own Rust is too old, so this also tests the automatic Rust download.
 

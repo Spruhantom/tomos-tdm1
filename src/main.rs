@@ -16,6 +16,30 @@ macro_rules! out {
     }};
 }
 
+/// The greeter user from `/etc/greetd/config.toml` (`user = "_greetd"`).
+fn greeter_user(greetd_config: &str) -> Option<String> {
+    greetd_config
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.strip_prefix("user"))
+        .filter_map(|rest| rest.trim_start().strip_prefix('='))
+        .map(|value| value.trim().trim_matches('"').to_owned())
+        .find(|user| !user.is_empty())
+}
+
+/// Whether the polkit rule lets that user suspend, restart and power off.
+fn power_rule_status(rules: &str, user: Option<&str>) -> String {
+    if rules.trim().is_empty() {
+        return "MISSING (/etc/polkit-1/rules.d/50-tdm-greeter.rules)".to_owned();
+    }
+    match user {
+        Some(user) if rules.contains(&format!("\"{user}\"")) => format!("allows {user}"),
+        Some(user) => format!("present, but does not name the greeter user ({user})"),
+        None => "present".to_owned(),
+    }
+}
+
 fn print_help() {
     out!("TomOS Display Manager (tdm) {}", tdm::VERSION);
     out!();
@@ -103,6 +127,20 @@ fn run() -> Result<(), String> {
                     "none"
                 }
             );
+            // The power buttons ask logind, which asks polkit. Both halves are
+            // worth reporting: a missing rule looks exactly like a dead button.
+            out!(
+                "Power commands:            systemctl {}, loginctl {}",
+                if std::path::Path::new("/usr/bin/systemctl").is_file() { "yes" } else { "MISSING" },
+                if std::path::Path::new("/usr/bin/loginctl").is_file() { "yes" } else { "no" }
+            );
+            out!(
+                "Power buttons:             {}",
+                if config.show_power { "shown" } else { "hidden (show_power = false)" }
+            );
+            let rules = std::fs::read_to_string("/etc/polkit-1/rules.d/50-tdm-greeter.rules")
+                .unwrap_or_default();
+            out!("Power polkit rule:         {}", power_rule_status(&rules, greeter_user(&greetd).as_deref()));
             let dm = std::fs::read_link("/etc/systemd/system/display-manager.service")
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| "not set".to_owned());
@@ -138,3 +176,26 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GREETD: &str = "[terminal]\nvt = 7\n\n[default_session]\ncommand = \"env GSK_RENDERER=cairo /usr/bin/tdm-session\"\nuser = \"_greetd\"\n";
+
+    #[test]
+    fn reads_the_greeter_user_from_greetd_config() {
+        assert_eq!(greeter_user(GREETD).as_deref(), Some("_greetd"));
+        assert_eq!(greeter_user("user = greeter\n").as_deref(), Some("greeter"));
+        assert_eq!(greeter_user("# user = \"nobody\"\n").as_deref(), None);
+        assert_eq!(greeter_user("").as_deref(), None);
+    }
+
+    #[test]
+    fn reports_a_missing_or_mismatched_polkit_rule() {
+        assert!(power_rule_status("", Some("_greetd")).starts_with("MISSING"));
+        let rule = "if (subject.user == \"_greetd\") { return polkit.Result.YES; }";
+        assert_eq!(power_rule_status(rule, Some("_greetd")), "allows _greetd");
+        assert!(power_rule_status(rule, Some("greeter")).contains("does not name"));
+        assert_eq!(power_rule_status(rule, None), "present");
+    }
+}
