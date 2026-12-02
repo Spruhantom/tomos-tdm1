@@ -262,6 +262,7 @@ sed "s/_greetd/$GUSER/g" "$SRC/data/tdm.tmpfiles"       > "$WORK/tdm.tmpfiles"
 sed "s/_greetd/$GUSER/g" "$SRC/data/50-tdm-greeter.rules" > "$WORK/polkit.rules"
 
 put 755 "$SRC/tdm"                 /usr/bin/tdm
+put 755 "$SRC/tdm-greeter"         /usr/bin/tdm-greeter
 # tdm-session appeared in 0.2; an older release tarball has no supervisor, so
 # a newer installer can still upgrade *from* it.
 supports_check=0
