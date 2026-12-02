@@ -31,93 +31,12 @@ jobs:
           # timeout (124) means it was still running happily after 8 seconds
           [ "${code:-0}" = 124 ] || { echo "greeter exited early with ${code:-0}"; exit 1; }
           ! grep -q 'custom CSS' greeter.log
-      - name: Blanking, wake-on-input and the stuck-session notice
-        # These are behaviours of the real window, so they are checked on a
-        # virtual screen: a screenshot proves the screen went black and came
-        # back, and the label's own text (via TDM_TRACE_UI) proves the 45s
-        # notice appeared while the desktop never started.
-        run: |
-          set -u
-          IM=$(command -v magick || command -v convert)
-          brightness() { # $1 = png to write; prints the mean brightness, 0..1
-            import -window root "$1" >/dev/null 2>&1
-            "$IM" "$1" -colorspace Gray -format '%[fx:mean]' info:
-          }
-          wait_brightness() { # $1=min|max $2=threshold $3=tries $4=png
-            local i value
-            for i in $(seq 1 "$3"); do
-              value=$(brightness "$4")
-              echo "  brightness $value (try $i, want $1 $2)"
-              if [ "$1" = min ]; then
-                awk -v v="$value" -v t="$2" 'BEGIN { exit !(v >= t) }' && return 0
-              else
-                awk -v v="$value" -v t="$2" 'BEGIN { exit !(v <= t) }' && return 0
-              fi
-              sleep 1
-            done
-            return 1
-          }
-          greeter_window() {
-            local w
-            w=$(xdotool search --onlyvisible --name 'Tom OS' 2>/dev/null | head -1)
-            [ -n "$w" ] || w=$(xdotool search --onlyvisible --class tdm-greeter 2>/dev/null | head -1)
-            printf '%s' "$w"
-          }
-
-          Xvfb :99 -screen 0 1280x800x24 > xvfb.log 2>&1 &
-          xvfb=$!
-          trap 'kill $xvfb 2>/dev/null || true; kill ${g:-} ${mock:-} 2>/dev/null || true' EXIT
-          sleep 1
-          # No a11y bus here; GTK otherwise waits for one on every window.
-          export DISPLAY=:99 GSK_RENDERER=cairo TDM_WINDOWED=1 GTK_A11Y=none
-          mkdir -p ui/sessions/wayland-sessions
-          # A white wallpaper makes "blanked" (black) unmistakable.
-          "$IM" -size 64x64 xc:white ui/white.png
-          # The greeter refuses to sign in when no desktop is installed, so
-          # give it one (this runner has none).
-          printf '[Desktop Entry]\nName=CI Desktop\nExec=true\nType=Application\n' > ui/sessions/wayland-sessions/ci.desktop
-
-          echo "=== blanking: blank_after = 5 ==="
-          printf 'theme = light\nbackground = %s/ui/white.png\nblank_after = 5\n' "$PWD" > ui/blank.conf
-          TDM_CONFIG=$PWD/ui/blank.conf TDM_STATE=$PWD/ui/state \
-            ./target/release/tdm-greeter > ui/blank.log 2>&1 &
-          g=$!
-          wait_brightness min 0.30 20 ui/awake.png || { cat ui/blank.log; echo "the login screen never came up"; exit 1; }
-          win=$(greeter_window)
-          echo "window: ${win:-none}"
-          if [ -z "$win" ]; then xwininfo -root -tree; cat ui/blank.log; exit 1; fi
-          wait_brightness max 0.05 20 ui/blank.png || { xdotool key space; cat ui/blank.log; echo "the screen did not blank after blank_after = 5"; exit 1; }
-          xdotool windowfocus "$win"
-          xdotool key space
-          wait_brightness min 0.30 20 ui/woken.png || { cat ui/blank.log; echo "a key press did not wake the screen"; exit 1; }
-          kill "$g" 2>/dev/null || true; g=
-          sleep 1
-
-          echo "=== the 45s notice when the desktop never starts ==="
-          python3 scripts/fake-greetd.py ui/stuck.sock hang &
-          mock=$!
-          for _ in $(seq 1 50); do [ -S ui/stuck.sock ] && break; sleep 0.1; done
-          printf 'theme = light\nbackground = %s/ui/white.png\nsession_dirs = %s/ui/sessions\n' "$PWD" "$PWD" > ui/stuck.conf
-          TDM_CONFIG=$PWD/ui/stuck.conf TDM_STATE=$PWD/ui/state TDM_TRACE_UI=1 \
-            GREETD_SOCK=$PWD/ui/stuck.sock ./target/release/tdm-greeter > ui/stuck.log 2>&1 &
-          g=$!
-          sleep 2
-          win=$(greeter_window)
-          if [ -z "$win" ]; then xwininfo -root -tree; cat ui/stuck.log; exit 1; fi
-          xdotool windowfocus "$win"
-          xdotool type --delay 30 'secret'
-          xdotool key Return
-          for _ in $(seq 1 20); do grep -q 'status: Starting your desktop' ui/stuck.log && break; sleep 0.5; done
-          grep -q 'status: Starting your desktop' ui/stuck.log || { cat ui/stuck.log; echo "the sign-in never reached Starting"; exit 1; }
-          echo "waiting out the 45s watchdog…"
-          for _ in $(seq 1 60); do grep -q 'taking unusually long' ui/stuck.log && break; sleep 2; done
-          grep -q 'The desktop is taking unusually long to start' ui/stuck.log || { cat ui/stuck.log; echo "no stuck-session notice after 45 seconds"; exit 1; }
-          kill -0 "$g" || { echo "the greeter died while waiting"; exit 1; }
-          cat ui/stuck.log
-          # Every assertion has passed; stop the two processes and leave.
-          set +e
-          kill "$g" "$mock" 2>/dev/null
-          exit 0
+      - name: The login screen's behaviour on a virtual screen
+        # Blanking and wake-on-input are checked by measuring screenshots of
+        # the virtual screen; the status label and each power button's state
+        # are read back through TDM_TRACE_UI=1. The polkit cases install a
+        # temporary rule that denies, then one that allows.
+        run: scripts/ui-test.sh
 
       - name: Check the login screen configuration
         run: |

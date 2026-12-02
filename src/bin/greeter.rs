@@ -419,7 +419,7 @@ struct Ui {
     event_tx: Sender<Event>,
     pending: RefCell<Option<(String, String)>>, // (user, session name) for the state file
     /// Power buttons, with whether polkit allows their action.
-    power_buttons: Vec<(gtk::Button, bool)>,
+    power_buttons: Vec<PowerButton>,
     /// The "this desktop is taking too long" timer, while one is running.
     watchdog: RefCell<Option<glib::SourceId>>,
 }
@@ -438,6 +438,8 @@ impl Ui {
     }
 
     fn set_busy(&self, busy: bool) {
+        // Power buttons are traced after every change, so a test can see them
+        // freeze while a sign-in is in flight.
         self.busy.set(busy);
         self.user_dropdown.set_sensitive(!busy);
         self.username.set_sensitive(!busy);
@@ -447,9 +449,10 @@ impl Ui {
         self.signin.set_sensitive(!busy && !self.sessions.is_empty());
         self.signin.set_label(if busy { "SIGNING IN…" } else { "SIGN IN" });
         // Suspend/restart/shut down must not fire while PAM is mid-conversation.
-        for (button, allowed) in &self.power_buttons {
-            button.set_sensitive(!busy && *allowed);
+        for power in &self.power_buttons {
+            power.button.set_sensitive(!busy && power.allowed);
         }
+        trace_power_buttons(&self.power_buttons);
         if !busy {
             self.awaiting_extra.set(false);
             self.extra_box.set_visible(false);
@@ -601,6 +604,32 @@ impl Ui {
 
 /// How long a sign-in may sit in `Starting` before the screen says it is stuck.
 const START_WATCHDOG_SECONDS: u32 = 45;
+
+/// A power button, its polkit verdict and the action behind it.
+struct PowerButton {
+    button: gtk::Button,
+    allowed: bool,
+    action: Action,
+}
+
+/// With `TDM_TRACE_UI=1`, echo each power button's real state: the virtual
+/// screen test checks "disabled, and the tooltip says why" and "frozen while a
+/// sign-in is in flight" on the widgets themselves, not on pixels.
+fn trace_power_buttons(buttons: &[PowerButton]) {
+    if std::env::var_os("TDM_TRACE_UI").is_none() {
+        return;
+    }
+    for power in buttons {
+        let tooltip = power.button.tooltip_text().unwrap_or_default();
+        eprintln!(
+            "tdm-greeter: power: {} ({}) sensitive={} tooltip={}",
+            power.action.label(),
+            power.action.polkit_action(),
+            power.button.is_sensitive(),
+            if tooltip.is_empty() { "-" } else { tooltip.as_str() },
+        );
+    }
+}
 
 fn power_button(
     icon: &str,
@@ -865,7 +894,7 @@ fn build(app: &gtk::Application, safe: bool) {
     // Ask polkit once per action, as this process, before anyone presses a
     // button: a rule that does not name the greeter user should look disabled,
     // not look like a dead button.
-    let mut power_buttons: Vec<(gtk::Button, bool)> = Vec::new();
+    let mut power_buttons: Vec<PowerButton> = Vec::new();
     if config.show_power {
         for (icon, action, question) in [
             ("\u{f186}", Action::Suspend, "Suspend this computer?"),
@@ -882,8 +911,9 @@ fn build(app: &gtk::Application, safe: bool) {
                 eprintln!("tdm-greeter: {} is not authorised ({})", action.label(), action.polkit_action());
             }
             bottom.append(&button);
-            power_buttons.push((button, allowed));
+            power_buttons.push(PowerButton { button, allowed, action });
         }
+        trace_power_buttons(&power_buttons);
     }
     bottom.append(&power_note);
     let spacer2 = gtk::Box::new(gtk::Orientation::Horizontal, 0);
