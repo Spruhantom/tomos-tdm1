@@ -21,15 +21,14 @@ impl Session {
     }
 
     /// Command greetd should run. X11 sessions are started through `startx`
-    /// because greetd itself does not start an X server.
+    /// because greetd itself does not start an X server, and wrapped in a
+    /// session D-Bus when `dbus-run-session` is available: running the desktop
+    /// straight from `startx` bypasses `/etc/X11/Xsession`, so without the bus
+    /// polkit, portals and `systemctl --user` misbehave inside the session.
     pub fn launch_command(&self) -> Vec<String> {
         match self.kind {
             SessionKind::Wayland => self.command.clone(),
-            SessionKind::X11 => {
-                let mut cmd = vec!["startx".to_owned(), "/usr/bin/env".to_owned()];
-                cmd.extend(self.command.iter().cloned());
-                cmd
-            }
+            SessionKind::X11 => x11_launch(&self.command, executable_exists("dbus-run-session")),
         }
     }
 
@@ -38,12 +37,25 @@ impl Session {
         let mut env = vec![
             format!("XDG_SESSION_TYPE={}", self.kind.env_value()),
             format!("XDG_SESSION_DESKTOP={}", self.desktop_id),
+            "XDG_SESSION_CLASS=user".to_owned(),
         ];
         if !self.desktop_names.is_empty() {
             env.push(format!("XDG_CURRENT_DESKTOP={}", self.desktop_names.join(":")));
         }
         env
     }
+}
+
+/// The argv for an X11 session: `startx /usr/bin/env <desktop>`, inside a
+/// private session bus when one is available.
+fn x11_launch(command: &[String], session_bus: bool) -> Vec<String> {
+    let mut cmd = Vec::new();
+    if session_bus {
+        cmd.extend(["dbus-run-session".to_owned(), "--".to_owned()]);
+    }
+    cmd.extend(["startx".to_owned(), "/usr/bin/env".to_owned()]);
+    cmd.extend(command.iter().cloned());
+    cmd
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,6 +440,7 @@ mod tests {
             [
                 "XDG_SESSION_TYPE=wayland",
                 "XDG_SESSION_DESKTOP=tomos",
+                "XDG_SESSION_CLASS=user",
                 "XDG_CURRENT_DESKTOP=Hyprland:TomOS"
             ]
         );
@@ -436,10 +449,24 @@ mod tests {
 
     #[test]
     fn wraps_x11_sessions_in_startx() {
+        let command = vec!["i3".to_owned()];
+        assert_eq!(x11_launch(&command, false), ["startx", "/usr/bin/env", "i3"]);
+        // Inside a session bus the desktop gets one; polkit, portals and
+        // systemctl --user need it, and startx alone bypasses Xsession.
+        assert_eq!(
+            x11_launch(&command, true),
+            ["dbus-run-session", "--", "startx", "/usr/bin/env", "i3"]
+        );
+    }
+
+    #[test]
+    fn x11_sessions_are_offered_even_without_a_session_bus() {
         let path = Path::new("/usr/share/xsessions/i3.desktop");
         let input = "[Desktop Entry]\nName=i3\nExec=i3\n";
         let s = parse_desktop_contents(input, path, SessionKind::X11).unwrap().unwrap();
-        assert_eq!(s.launch_command(), ["startx", "/usr/bin/env", "i3"]);
+        let cmd = s.launch_command();
+        assert!(cmd.contains(&"startx".to_owned()), "{cmd:?}");
+        assert_eq!(cmd.last().map(String::as_str), Some("i3"));
     }
 
     #[test]

@@ -8,10 +8,12 @@
 //! * [`users`]   – human account discovery from `/etc/passwd`
 //! * [`state`]   – remembered last user and session
 //! * [`greetd`]  – the greetd JSON IPC protocol and login conversation
+//! * [`power`]   – suspend / restart / shut down through logind and polkit
 //! * [`style`]   – scaling the theme CSS for HiDPI screens
 
 pub mod config;
 pub mod greetd;
+pub mod power;
 pub mod session;
 pub mod state;
 pub mod style;

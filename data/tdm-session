@@ -7,8 +7,8 @@
 # safe mode, which ignores /etc/tdm/greeter.conf. The machine keeps a login
 # screen instead of ending up in a greetd restart loop with no way in.
 #
-# The last crash is kept in /var/lib/tdm/greeter.log (and the run before it in
-# greeter.log.previous), readable from a text console.
+# The last crashes are kept in /var/lib/tdm/greeter.log, moved to
+# greeter.log.previous once it passes 64 KB, readable from a text console.
 #
 # Tunables (environment): TDM_GREETER, TDM_CAGE, TDM_STATE, TDM_FAST_FAIL,
 # TDM_FAILS_BEFORE_SAFE, TDM_FAILS_BEFORE_SLOW, TDM_DELAY, TDM_DELAY_SAFE,
@@ -43,6 +43,30 @@ if ! ( : >>"$LOG" ) 2>/dev/null; then
   log "cannot write $STATE_DIR/greeter.log; continuing without a crash log"
 fi
 
+# Accessibility: the greetd command switches GTK's at-spi bridge off for
+# speed, and at-spi needs a session bus. With `accessibility = true` the whole
+# kiosk runs inside one, with the bridge back on, so a screen reader can reach
+# the login screen.
+CONFIG=${TDM_CONFIG:-/etc/tdm/greeter.conf}
+accessibility=0
+if [ -r "$CONFIG" ] && grep -qiE '^[[:space:]]*accessibility[[:space:]]*=[[:space:]]*(1|true|yes|on)' "$CONFIG" 2>/dev/null; then
+  accessibility=1
+  log "accessibility is on: starting the login screen inside a session bus"
+fi
+
+run_cage() {
+  # shellcheck disable=SC2086  # $1 is a deliberate flag list
+  if [ "$accessibility" = 1 ] && command -v dbus-run-session >/dev/null 2>&1; then
+    env -u NO_AT_BRIDGE GTK_A11Y=atspi dbus-run-session -- "$CAGE" -s -m last -- "$GREETER" $1
+  else
+    if [ "$accessibility" = 1 ]; then
+      log "dbus-run-session is missing; accessibility stays off"
+      accessibility=0
+    fi
+    "$CAGE" -s -m last -- "$GREETER" $1
+  fi
+}
+
 fails=0
 stage=0   # 0 normal, 1 safe mode, 2 safe mode with a long pause
 while :; do
@@ -50,17 +74,21 @@ while :; do
   [ "$stage" -ge 1 ] && extra="--safe-mode"
 
   if [ -n "$LOG" ]; then
-    [ -f "$LOG" ] && mv -f "$LOG" "$LOG.previous" 2>/dev/null
+    # Rotate on size rather than on every attempt: a rename between two
+    # restarts can be cut short by the kill that ends this script, which would
+    # leave no log at all. 64 KB is plenty for a crash.
+    size=$(wc -c <"$LOG" 2>/dev/null | tr -d ' ') || size=0
+    if [ "${size:-0}" -gt 65536 ]; then
+      mv -f "$LOG" "$LOG.previous" 2>/dev/null
+    fi
     printf 'tdm-session: starting the greeter (stage %s)\n' "$stage" >>"$LOG"
   fi
 
   started=$(date +%s)
   if [ -n "$LOG" ]; then
-    # shellcheck disable=SC2086  # $extra is a deliberate flag list
-    "$CAGE" -s -m last -- "$GREETER" $extra 2>>"$LOG"
+    run_cage "$extra" 2>>"$LOG"
   else
-    # shellcheck disable=SC2086
-    "$CAGE" -s -m last -- "$GREETER" $extra
+    run_cage "$extra"
   fi
   status=$?
   elapsed=$(( $(date +%s) - started ))

@@ -12,7 +12,7 @@ jobs:
       - name: Build tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev pkg-config xvfb
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev pkg-config xvfb cage xinit policykit-1 dbus xdotool imagemagick python3
           rustup toolchain install stable --profile minimal
           cargo --version
       - name: Test
@@ -31,6 +31,13 @@ jobs:
           # timeout (124) means it was still running happily after 8 seconds
           [ "${code:-0}" = 124 ] || { echo "greeter exited early with ${code:-0}"; exit 1; }
           ! grep -q 'custom CSS' greeter.log
+      - name: The login screen's behaviour on a virtual screen
+        # Blanking and wake-on-input are checked by measuring screenshots of
+        # the virtual screen; the status label and each power button's state
+        # are read back through TDM_TRACE_UI=1. The polkit cases install a
+        # temporary rule that denies, then one that allows.
+        run: scripts/ui-test.sh
+
       - name: Check the login screen configuration
         run: |
           mkdir -p ci-sessions/wayland-sessions
@@ -53,6 +60,8 @@ jobs:
           grep -q 'safe mode' supervisor.log
           grep -q 'tomos-dm previous' supervisor.log
           test -s /tmp/tdm-sup/greeter.log
+      - name: The commands the greeter calls exist (systemd drift)
+        run: scripts/check-commands.sh --strict
       - name: Package
         run: scripts/package.sh
       - uses: actions/upload-artifact@v4
@@ -72,11 +81,18 @@ jobs:
     container: ${{ matrix.image }}
     steps:
       - name: curl and tar
+        # Only the tools matter here. A mirror serving stale metadata (zypper
+        # has done that for days) must not fail the job when curl, tar and gzip
+        # are already installed: the package manager's own exit status is only
+        # fatal if a tool is still missing afterwards.
         run: |
-          if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq curl ca-certificates; fi
-          if command -v dnf >/dev/null; then dnf install -y -q curl tar gzip findutils; fi
-          if command -v pacman >/dev/null; then pacman -Sy --noconfirm --needed curl tar gzip; fi
-          if command -v zypper >/dev/null; then zypper --non-interactive install curl tar gzip; fi
+          if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq curl ca-certificates || true; fi
+          if command -v dnf >/dev/null; then dnf install -y -q curl tar gzip findutils || true; fi
+          if command -v pacman >/dev/null; then pacman -Sy --noconfirm --needed curl tar gzip || true; fi
+          if command -v zypper >/dev/null; then zypper --non-interactive install curl tar gzip || true; fi
+          for tool in curl tar gzip; do
+            command -v "$tool" >/dev/null || { echo "$tool is missing and could not be installed"; exit 1; }
+          done
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: tdm-x86_64-linux, path: artifact }
@@ -120,6 +136,44 @@ jobs:
           if ls /usr/share/tdm/*.before-tdm /usr/bin/*.before-tdm 2>/dev/null | grep .; then echo "backed up our own files"; exit 1; fi
           grep -q 'KEEP ME' /etc/tdm/greeter.conf   # settings are kept
           if grep -qs -e tdm-greeter -e tdm-session /etc/greetd/config.toml; then echo "greetd still points at TDM"; exit 1; fi
+
+  upgrade:
+    # An existing install has to gain the new behaviour: the greetd command
+    # must move to the supervisor, and the user's settings must survive.
+    needs: build
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq curl ca-certificates
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: tdm-x86_64-linux, path: artifact }
+      - name: Install the previous release the old way
+        run: |
+          mkdir -p /usr/share/wayland-sessions
+          printf '[Desktop Entry]\nName=CI Desktop\nExec=true\nType=Application\n' > /usr/share/wayland-sessions/ci.desktop
+          bash install.sh --yes
+          # 0.1.1 starts the greeter directly, so the new installer must have
+          # kept that command and skipped the supervisor it has no file for.
+          grep -q 'tdm-greeter' /etc/greetd/config.toml
+          if grep -q 'tdm-session' /etc/greetd/config.toml; then echo "0.1.1 already used the supervisor"; exit 1; fi
+          echo 'title = KEEP ME' >> /etc/tdm/greeter.conf
+      - name: Upgrade to this build
+        run: TDM_TARBALL=$PWD/artifact/tdm-x86_64-linux.tar.gz bash install.sh --yes
+      - name: The upgrade is live
+        run: |
+          grep -q tdm-session /etc/greetd/config.toml
+          test -x /usr/bin/tdm-session
+          grep -q 'KEEP ME' /etc/tdm/greeter.conf
+          tdm check | grep -q 'tdm-session (crash supervisor active)'
+          tdm-greeter --check
+      - name: tdm migrate is idempotent
+        run: |
+          cp /etc/greetd/config.toml /tmp/greetd-now
+          printf '[default_session]\ncommand = "env GSK_RENDERER=cairo cage -s -m last -- /usr/bin/tdm-greeter"\nuser = "_greetd"\n' > /etc/greetd/config.toml
+          tdm migrate | grep -q 'tdm-session'
+          grep -q '/usr/bin/tdm-session' /etc/greetd/config.toml
+          tdm migrate | grep -q 'nothing to do'
 
   from-source:
     # Ubuntu 24.04's own Rust is too old, so this also tests the rustup fallback

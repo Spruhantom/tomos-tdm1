@@ -263,7 +263,15 @@ sed "s/_greetd/$GUSER/g" "$SRC/data/50-tdm-greeter.rules" > "$WORK/polkit.rules"
 
 put 755 "$SRC/tdm"                 /usr/bin/tdm
 put 755 "$SRC/tdm-greeter"         /usr/bin/tdm-greeter
-put 755 "$SRC/data/tdm-session"    /usr/bin/tdm-session
+# tdm-session appeared in 0.2; an older release tarball has no supervisor, so
+# a newer installer can still upgrade *from* it.
+supports_check=0
+if [ -f "$SRC/data/tdm-session" ]; then
+  put 755 "$SRC/data/tdm-session"  /usr/bin/tdm-session
+  supports_check=1
+else
+  warn "this TDM build has no crash supervisor (tdm-session) - reinstalling the new version adds it"
+fi
 put 755 "$SRC/data/tomos-dm"       /usr/bin/tomos-dm
 put 644 "$WORK/greetd.toml"        /etc/greetd/config.toml
 put 644 "$SRC/data/greeter.conf"   /etc/tdm/greeter.conf settings
@@ -291,7 +299,7 @@ ver=$(/usr/bin/tdm --version 2>/dev/null || true); ok "TDM ${ver##* } installed"
 # is checked without opening a window, so it is safe over SSH.
 step "Checking the login screen before switching to it"
 preflight_ok=1
-if ! GSK_RENDERER=cairo LD_BIND_NOW=1 /usr/bin/tdm-greeter --check; then
+if [ "$supports_check" = 1 ] && ! GSK_RENDERER=cairo LD_BIND_NOW=1 /usr/bin/tdm-greeter --check; then
   preflight_ok=0
 fi
 if [ "$preflight_ok" = 1 ]; then
@@ -339,6 +347,7 @@ ${C}Next:${Z}
     guide:   https://github.com/$REPO/blob/main/docs/CUSTOMISING.md
     preview: TDM_WINDOWED=1 tdm-greeter
     check:   tdm-greeter --check
+    upgrade: tdm migrate          # if greetd still starts tdm-greeter directly
     remove:  curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | bash -s -- --uninstall
 
 ${C}If the login screen ever fails to appear:${Z}
