@@ -47,6 +47,27 @@ pub enum AuthMessageType {
     Error,
 }
 
+/// How the greeter should present a PAM message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptKind {
+    /// Show the text and send an empty answer.
+    Info,
+    /// Ask for an answer PAM intends to echo.
+    Visible,
+    /// Ask for an answer that must be hidden.
+    Secret,
+}
+
+impl AuthMessageType {
+    pub fn prompt_kind(self) -> PromptKind {
+        match self {
+            Self::Info | Self::Error => PromptKind::Info,
+            Self::Visible => PromptKind::Visible,
+            Self::Secret => PromptKind::Secret,
+        }
+    }
+}
+
 pub fn send_request<W: Write>(stream: &mut W, request: &Request) -> Result<(), String> {
     let payload = serde_json::to_vec(request).map_err(|e| format!("Could not encode greetd request: {e}"))?;
     let length = u32::try_from(payload.len()).map_err(|_| "greetd request is too large".to_owned())?;
@@ -80,6 +101,8 @@ pub enum Event {
     Prompt { message: String, secret: bool },
     /// Informational / warning text from PAM.
     Info(String),
+    /// greetd accepted the sign-in and the desktop is about to be started.
+    Starting,
     /// Session accepted by greetd; the greeter should exit.
     Started,
     /// Wrong password or account problem: let the user retry.
@@ -136,6 +159,7 @@ fn converse(
     loop {
         match read_response(&mut stream).map_err(fail)? {
             Response::Success => {
+                let _ = events.send(Event::Starting);
                 send_request(
                     &mut stream,
                     &Request::StartSession { cmd: request.command.clone(), env: request.env.clone() },
@@ -161,14 +185,14 @@ fn converse(
                 });
             }
             Response::AuthMessage { auth_message_type, auth_message } => {
-                let answer = match auth_message_type {
-                    AuthMessageType::Info | AuthMessageType::Error => {
+                let answer = match auth_message_type.prompt_kind() {
+                    PromptKind::Info => {
                         let _ = events.send(Event::Info(auth_message));
                         None
                     }
-                    AuthMessageType::Secret if password.is_some() => password.take(),
+                    PromptKind::Secret if password.is_some() => password.take(),
                     kind => {
-                        let secret = kind == AuthMessageType::Secret;
+                        let secret = kind == PromptKind::Secret;
                         events
                             .send(Event::Prompt { message: auth_message, secret })
                             .map_err(|_| fail("Greeter closed.".to_owned()))?;
@@ -256,6 +280,14 @@ mod tests {
     }
 
     #[test]
+    fn knows_which_pam_prompts_must_be_hidden() {
+        assert_eq!(AuthMessageType::Secret.prompt_kind(), PromptKind::Secret);
+        assert_eq!(AuthMessageType::Visible.prompt_kind(), PromptKind::Visible);
+        assert_eq!(AuthMessageType::Info.prompt_kind(), PromptKind::Info);
+        assert_eq!(AuthMessageType::Error.prompt_kind(), PromptKind::Info);
+    }
+
+    #[test]
     fn encodes_start_session() {
         let mut c = Cursor::new(Vec::new());
         send_request(&mut c, &Request::StartSession { cmd: vec!["a".into()], env: vec!["B=c".into()] }).unwrap();
@@ -291,6 +323,7 @@ mod tests {
         login(path.to_str().unwrap(), request(), &etx, &rrx);
         server.join().unwrap();
         assert_eq!(erx.recv().unwrap(), Event::Info("hello".into()));
+        assert_eq!(erx.recv().unwrap(), Event::Starting);
         assert_eq!(erx.recv().unwrap(), Event::Started);
         let _ = std::fs::remove_file(path);
     }
@@ -316,6 +349,7 @@ mod tests {
         let worker = thread::spawn(move || login(p.to_str().unwrap(), request(), &etx, &rrx));
         assert_eq!(erx.recv().unwrap(), Event::Prompt { message: "OTP:".into(), secret: true });
         rtx.send(Reply::Answer("123456".into())).unwrap();
+        assert_eq!(erx.recv().unwrap(), Event::Starting);
         assert_eq!(erx.recv().unwrap(), Event::Started);
         worker.join().unwrap();
         server.join().unwrap();

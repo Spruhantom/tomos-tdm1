@@ -38,6 +38,8 @@ You can preview changes in a window on your own desktop without logging out (see
 | `show_power` | `true` | Show the Suspend / Restart / Shut down buttons |
 | `clock_format` | `%H:%M` | Clock format ([codes below](#clock-and-date-formats)) |
 | `date_format` | `%A %e %B` | Date format |
+| `scale` | `auto` | Size of the whole login screen ([see below](#large-text-and-hidpi-screens)): `auto` follows the monitor, or a number like `1.5` |
+| `session_dirs` | not set | Extra *data* directories to look in for desktops, separated by `:` — each is searched for `wayland-sessions/` and `xsessions/`, like `XDG_DATA_DIRS` |
 
 Rules for the file:
 
@@ -143,6 +145,36 @@ The clock updates every second. Use these codes:
 
 The codes are GLib's [`g_date_time_format`](https://docs.gtk.org/glib/method.DateTime.format.html)
 codes, which match the usual `strftime` ones.
+
+## Large text and HiDPI screens
+
+```ini
+scale = auto
+```
+
+On a high-resolution laptop or a 4K monitor the screen can resolve far more than
+you can comfortably read, and a login screen drawn at its normal size is tiny.
+
+- **`auto`** (the default) draws the screen at the monitor's own scale factor:
+a 2× HiDPI panel gets a 2× login screen, and a normal screen is unchanged.
+- **A number** sets the size yourself, from `0.75` to `3.0`. `scale = 1.5` makes
+everything half as big again; `scale = 1.25` is a gentler step for a 1440p
+laptop.
+
+Everything grows together — title, labels, text boxes, buttons, padding, rounded
+corners, the logo and the width of the card — so the screen stays in proportion
+instead of looking cramped.
+
+Changes apply the next time the login screen starts (see the top of this page).
+To try one without logging out:
+
+```sh
+TDM_SCALE=1.5 TDM_WINDOWED=1 tdm-greeter        # preview in a window
+TDM_SCALE=1.5 tdm-greeter --print-css | head    # see the sizes it produces
+```
+
+If you use a `css` file, it is loaded after the theme and is *not* scaled: write
+the sizes you want there in plain pixels.
 
 ## Your own colours and styles (CSS)
 

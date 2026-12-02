@@ -138,7 +138,7 @@ fn palette(theme: Theme) -> &'static Palette {
     }
 }
 
-fn build_css(theme: Theme) -> String {
+fn build_css(theme: Theme, scale: f64) -> String {
     let p = palette(theme);
     let glow = |c: &str, r: u8| {
         if p.glow { format!("0 0 {r}px alpha({c},0.85)") } else { "none".to_owned() }
@@ -155,7 +155,7 @@ fn build_css(theme: Theme) -> String {
         let n = || "none".to_owned();
         (n(), format!("0 0 0 2px {}", p.accent2), n(), n(), n())
     };
-    CSS_TEMPLATE
+    let css = CSS_TEMPLATE
         .replace("@GLOW_ACCENT@", &glow(p.accent, 12))
         .replace("@GLOW_ACCENT2@", &glow(p.accent2, 10))
         .replace("@CARD_SHADOW@", &card_shadow)
@@ -172,7 +172,10 @@ fn build_css(theme: Theme) -> String {
         .replace("@ACCENT2@", p.accent2)
         .replace("@ACCENT3@", p.accent3)
         .replace("@WARN@", p.warn)
-        .replace("@ERROR@", p.error)
+        .replace("@ERROR@", p.error);
+    // Every px length in the theme grows with the scale factor, so the whole
+    // login screen stays proportional on a HiDPI screen or with large text.
+    tdm::style::scale_css(&css, scale)
 }
 
 // ───────────────────────────── Helpers ─────────────────────────────
@@ -193,6 +196,22 @@ fn first_existing(configured: &Option<PathBuf>, defaults: &[&str]) -> Option<Pat
         .cloned()
         .chain(defaults.iter().map(PathBuf::from))
         .find(|p| p.is_file())
+}
+
+/// The monitor's own scale factor, used by `scale = auto` (HiDPI laptops).
+fn display_scale() -> f64 {
+    gdk::Display::default()
+        .and_then(|display| display.monitors().item(0))
+        .and_then(|object| object.downcast::<gdk::Monitor>().ok())
+        .map(|monitor| f64::from(monitor.scale_factor()))
+        .unwrap_or(1.0)
+}
+
+/// Save the remembered sign-in, reporting a failure on stderr.
+fn save_state(state: &State) {
+    if let Err(error) = state.save_to(&State::path()) {
+        eprintln!("tdm-greeter: could not save state: {error}");
+    }
 }
 
 fn hostname() -> String {
@@ -237,12 +256,12 @@ fn set_status(status: &gtk::Label, text: &str, kind: &str) {
 // ───────────────────────────── UI ─────────────────────────────
 
 struct Ui {
-    window: gtk::ApplicationWindow,
     user_dropdown: gtk::DropDown,
     username: gtk::Entry,
     password: gtk::PasswordEntry,
     extra_label: gtk::Label,
-    extra: gtk::PasswordEntry,
+    /// Answers extra PAM prompts: hidden for secrets, readable otherwise.
+    extra: gtk::Entry,
     extra_box: gtk::Box,
     session_dropdown: gtk::DropDown,
     signin: gtk::Button,
@@ -342,11 +361,23 @@ impl Ui {
         }
     }
 
+    /// Apply a change to the remembered sign-in, if remembering is on.
+    fn update_state(&self, change: impl FnOnce(&mut State)) {
+        if !self.config.remember {
+            return;
+        }
+        let mut state = State::load_from(&State::path());
+        change(&mut state);
+        save_state(&state);
+    }
+
     fn handle(self: &Rc<Self>, event: Event, app: &gtk::Application) -> bool {
         match event {
             Event::Prompt { message, secret } => {
                 self.extra_label.set_text(&message.trim().trim_end_matches(':').to_uppercase());
-                self.extra.set_show_peek_icon(secret);
+                // A prompt PAM wants echoed (a username re-entry, some second
+                // factors) must stay readable; only real secrets are hidden.
+                self.extra.set_visibility(!secret);
                 self.extra_box.set_visible(true);
                 self.awaiting_extra.set(true);
                 self.signin.set_sensitive(true);
@@ -355,16 +386,19 @@ impl Ui {
                 self.extra.grab_focus();
             }
             Event::Info(message) => set_status(&self.status, &message, "busy"),
+            Event::Starting => {
+                // greetd accepted the password and is starting the desktop.
+                // Record the attempt, so that a greeter start instead of a
+                // desktop can be reported as a failure next time.
+                let attempt = self.pending.borrow().clone();
+                if let Some((user, session)) = attempt {
+                    self.update_state(|state| state.begin_attempt(&user, &session));
+                }
+                set_status(&self.status, "Starting your desktop…", "busy");
+            }
             Event::Started => {
                 set_status(&self.status, "Welcome to Tom OS — starting your desktop…", "busy");
-                if self.config.remember {
-                    if let Some((user, session)) = self.pending.borrow_mut().take() {
-                        let state = State { last_user: Some(user), last_session: Some(session) };
-                        if let Err(e) = state.save_to(&State::path()) {
-                            eprintln!("tdm-greeter: could not save state: {e}");
-                        }
-                    }
-                }
+                self.update_state(State::confirm);
                 app.quit();
                 return false;
             }
@@ -417,10 +451,18 @@ fn power_button(icon: &str, text: &str, action: &'static str, question: &'static
 
 fn build(app: &gtk::Application) {
     let config = Config::load();
-    let state = if config.remember { State::load_from(&State::path()) } else { State::default() };
+    let scale = config.scale.resolve(display_scale());
+    let mut state = if config.remember { State::load_from(&State::path()) } else { State::default() };
+    // An attempt still in the file means greetd came back to us instead of
+    // starting a desktop: the last sign-in did not start. When remembering is
+    // off `state` is empty, so nothing is reported or written.
+    let failed = state.take_failed();
+    if failed.is_some() {
+        save_state(&state);
+    }
 
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(&build_css(config.theme));
+    provider.load_from_string(&build_css(config.theme, scale));
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
         gtk::Settings::for_display(&display)
@@ -488,11 +530,11 @@ fn build(app: &gtk::Application) {
     centre.set_halign(gtk::Align::Center);
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     card.add_css_class("tdm-card");
-    card.set_width_request(420);
+    card.set_width_request(tdm::style::scaled_px(420.0, scale));
 
     if let Some(logo) = first_existing(&config.logo, DEFAULT_LOGOS) {
         let image = gtk::Image::from_file(&logo);
-        image.set_pixel_size(112);
+        image.set_pixel_size(tdm::style::scaled_px(112.0, scale));
         image.set_margin_bottom(4);
         card.append(&image);
     }
@@ -515,7 +557,11 @@ fn build(app: &gtk::Application) {
     let username = gtk::Entry::builder().placeholder_text("username").hexpand(true).build();
     username.set_input_purpose(gtk::InputPurpose::FreeForm);
 
-    let remembered_user = state.last_user.clone().or_else(|| config.default_user.clone());
+    let remembered_user = failed
+        .as_ref()
+        .map(|(user, _)| user.clone())
+        .or_else(|| state.last_user.clone())
+        .or_else(|| config.default_user.clone());
     if let Some(i) = remembered_user.as_deref().and_then(|n| users_list.iter().position(|u| u.name == n)) {
         user_dropdown.set_selected(i as u32);
     } else if let Some(name) = &remembered_user {
@@ -542,7 +588,7 @@ fn build(app: &gtk::Application) {
 
     // Extra PAM prompt (OTP, password change …)
     let extra_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let extra = gtk::PasswordEntry::builder().hexpand(true).build();
+    let extra = gtk::Entry::builder().hexpand(true).visibility(false).build();
     let extra_label = field_label("RESPONSE", &extra);
     extra_box.append(&extra_label);
     extra_box.append(&extra);
@@ -550,7 +596,7 @@ fn build(app: &gtk::Application) {
     card.append(&extra_box);
 
     // Session picker
-    let (sessions, warnings) = session::discover_sessions();
+    let (sessions, warnings) = session::discover_sessions(&config.session_dirs);
     for w in &warnings {
         eprintln!("tdm-greeter: {w}");
     }
@@ -565,6 +611,7 @@ fn build(app: &gtk::Application) {
         &sessions,
         state.last_session.as_deref(),
         config.default_session.as_deref(),
+        failed.as_ref().map(|(_, session)| session.as_str()),
     ) as u32);
     session_dropdown.set_sensitive(!sessions.is_empty());
     card.append(&field_label("_SESSION", &session_dropdown));
@@ -583,10 +630,19 @@ fn build(app: &gtk::Application) {
     actions.append(&cancel);
     card.append(&actions);
 
-    let status = label(
-        if sessions.is_empty() { "No Wayland or X11 sessions are installed." } else { "" },
-        "tdm-status",
-    );
+    let initial_status = if sessions.is_empty() {
+        "No Wayland or X11 sessions are installed.".to_owned()
+    } else if let Some((_, session)) = &failed {
+        format!(
+            "{session} did not start last time. Try another desktop, or press Ctrl+Alt+F2 for a text console."
+        )
+    } else {
+        String::new()
+    };
+    let status = label(&initial_status, "tdm-status");
+    if !sessions.is_empty() && failed.is_some() {
+        status.add_css_class("error");
+    }
     status.set_wrap(true);
     status.set_max_width_chars(44);
     status.set_halign(gtk::Align::Center);
@@ -614,7 +670,6 @@ fn build(app: &gtk::Application) {
 
     let (event_tx, event_rx): (Sender<Event>, Receiver<Event>) = mpsc::channel();
     let ui = Rc::new(Ui {
-        window: window.clone(),
         user_dropdown,
         username,
         password,
@@ -711,17 +766,25 @@ fn build(app: &gtk::Application) {
         });
     }
     window.present();
-    let _ = &ui.window;
+}
+
+/// Print to stdout, ignoring a closed pipe (`tdm-greeter --print-css | head`).
+fn print_line(text: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stdout(), "{text}");
 }
 
 fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("tdm-greeter {}", tdm::VERSION);
+        print_line(&format!("tdm-greeter {}", tdm::VERSION));
         return glib::ExitCode::SUCCESS;
     }
     if args.iter().any(|a| a == "--print-css") {
-        println!("{}", build_css(Config::load().theme));
+        let config = Config::load();
+        // Without a display there is nothing to detect, so auto means 1x
+        // here; use TDM_SCALE=1.5 to preview a HiDPI stylesheet.
+        print_line(&build_css(config.theme, config.scale.resolve(1.0)));
         return glib::ExitCode::SUCCESS;
     }
     let app = gtk::Application::builder()
@@ -740,7 +803,7 @@ mod tests {
     #[test]
     fn every_theme_css_has_no_unreplaced_placeholders() {
         for theme in [Theme::Neon, Theme::Dark, Theme::Light, Theme::HighContrast] {
-            let css = build_css(theme);
+            let css = build_css(theme, 1.0);
             assert!(!css.contains('@') || !css.contains("@ACCENT"), "placeholder left in {theme:?}");
             assert!(!css.contains("@BG@"));
         }
@@ -750,14 +813,31 @@ mod tests {
     fn every_theme_falls_back_to_the_bundled_icon_font() {
         // data/fonts/TDMIcons.otf carries the icons for distros without a Nerd Font
         for theme in [Theme::Neon, Theme::Dark, Theme::Light, Theme::HighContrast] {
-            assert!(build_css(theme).contains("\"TDM Icons\""), "{theme:?}");
+            assert!(build_css(theme, 1.0).contains("\"TDM Icons\""), "{theme:?}");
         }
     }
 
     #[test]
     fn neon_theme_uses_tomos_palette() {
-        let css = build_css(Theme::Neon);
+        let css = build_css(Theme::Neon, 1.0);
         assert!(css.contains("#ff2d96") && css.contains("#00f0ff") && css.contains("#c74cff"));
+    }
+
+    #[test]
+    fn a_scale_of_one_leaves_the_theme_alone() {
+        let css = build_css(Theme::Neon, 1.0);
+        assert!(css.contains("font-size: 36px"));
+        assert!(css.contains("border-radius: 20px"));
+    }
+
+    #[test]
+    fn a_scale_enlarges_the_whole_theme() {
+        let css = build_css(Theme::Neon, 1.5);
+        assert!(css.contains("font-size: 54px"), "the 36px title should grow");
+        assert!(css.contains("border-radius: 30px"), "the 20px card radius should grow");
+        assert!(!css.contains("font-size: 36px"));
+        // Colours must survive unchanged.
+        assert!(css.contains("#ff2d96") && css.contains("#00f0ff"));
     }
 
     #[test]
