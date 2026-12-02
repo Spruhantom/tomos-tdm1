@@ -80,9 +80,28 @@ fn run() -> Result<(), String> {
             let (sessions, warnings) = discover_sessions(&config.session_dirs);
             out!("Valid visible sessions:    {}", sessions.len());
             let greetd = std::fs::read_to_string("/etc/greetd/config.toml").unwrap_or_default();
+            // Since 0.2 the command is /usr/bin/tdm-session, which starts cage
+            // and keeps the greeter alive; older installs point straight at it.
+            let uses_tdm = greetd.contains("tdm-greeter") || greetd.contains("tdm-session");
             out!(
-                "greetd uses tdm-greeter:   {}",
-                if greetd.contains("tdm-greeter") { "yes" } else { "NO (see /etc/greetd/config.toml)" }
+                "greetd uses TDM:           {}",
+                if uses_tdm { "yes" } else { "NO (see /etc/greetd/config.toml)" }
+            );
+            out!(
+                "Crash supervisor:          {}",
+                if std::path::Path::new("/usr/bin/tdm-session").is_file() {
+                    "yes (/usr/bin/tdm-session)"
+                } else {
+                    "not installed"
+                }
+            );
+            out!(
+                "Last greeter crash log:    {}",
+                if std::path::Path::new("/var/lib/tdm/greeter.log").is_file() {
+                    "/var/lib/tdm/greeter.log"
+                } else {
+                    "none"
+                }
             );
             let dm = std::fs::read_link("/etc/systemd/system/display-manager.service")
                 .map(|p| p.display().to_string())
@@ -118,3 +137,4 @@ fn main() -> ExitCode {
         }
     }
 }
+

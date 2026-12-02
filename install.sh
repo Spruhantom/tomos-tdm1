@@ -160,7 +160,10 @@ command -v greetd >/dev/null 2>&1 || [ -x /usr/sbin/greetd ] || die "greetd is n
 command -v cage >/dev/null 2>&1 || die "cage is not installed"
 
 binaries_work() {  # binaries_work DIR - LD_BIND_NOW makes a too-old GTK fail here, not at login
-  LD_BIND_NOW=1 "$1/tdm" --version >/dev/null 2>&1 && LD_BIND_NOW=1 "$1/tdm-greeter" --version >/dev/null 2>&1
+  # GSK_RENDERER=cairo is what the greetd config uses, so the check matches how
+  # the greeter will actually run.
+  LD_BIND_NOW=1 "$1/tdm" --version >/dev/null 2>&1 &&
+    GSK_RENDERER=cairo LD_BIND_NOW=1 "$1/tdm-greeter" --version >/dev/null 2>&1
 }
 
 SRC=""   # directory with tdm, tdm-greeter, data/
@@ -248,7 +251,7 @@ put() {  # put MODE SRC DEST [keep|settings]
     return 0
   fi
   if as_root test -f "$to" && ! as_root test -f "$to.before-tdm" && ! ours "$to" &&
-     ! as_root grep -qs 'tdm-greeter' "$to"; then
+     ! as_root grep -qs -e 'tdm-greeter' -e 'tdm-session' "$to"; then
     as_root cp -p "$to" "$to.before-tdm"; info "backed up $to"
   fi
   as_root install -Dm"$mode" "$from" "$to"
@@ -260,6 +263,7 @@ sed "s/_greetd/$GUSER/g" "$SRC/data/50-tdm-greeter.rules" > "$WORK/polkit.rules"
 
 put 755 "$SRC/tdm"                 /usr/bin/tdm
 put 755 "$SRC/tdm-greeter"         /usr/bin/tdm-greeter
+put 755 "$SRC/data/tdm-session"    /usr/bin/tdm-session
 put 755 "$SRC/data/tomos-dm"       /usr/bin/tomos-dm
 put 644 "$WORK/greetd.toml"        /etc/greetd/config.toml
 put 644 "$SRC/data/greeter.conf"   /etc/tdm/greeter.conf settings
@@ -282,6 +286,23 @@ else as_root install -d -m750 -o "$GUSER" -g "$(id -gn "$GUSER")" "$STATE_DIR"; 
 info "greeter runs as: $GUSER"
 ver=$(/usr/bin/tdm --version 2>/dev/null || true); ok "TDM ${ver##* } installed"
 
+# ---------------------------------------------------------------- pre-flight
+# Refuse to hand the machine a login screen that cannot work. Everything here
+# is checked without opening a window, so it is safe over SSH.
+step "Checking the login screen before switching to it"
+preflight_ok=1
+if ! GSK_RENDERER=cairo LD_BIND_NOW=1 /usr/bin/tdm-greeter --check; then
+  preflight_ok=0
+fi
+if [ "$preflight_ok" = 1 ]; then
+  ok "the login screen starts with this configuration"
+else
+  warn "TDM is installed, but it is NOT being made your login screen"
+  info "fix the FAIL lines above, then check again with: tdm-greeter --check"
+  info "when it passes: sudo systemctl enable --force greetd.service"
+  ENABLE=0
+fi
+
 # ---------------------------------------------------------------- enable
 if [ "$ENABLE" = 1 ]; then
   if has_systemd; then
@@ -302,13 +323,27 @@ if [ "$ENABLE" = 1 ]; then
   fi
 fi
 
+if [ "$ENABLE" = 1 ]; then
+  next="reboot to see TDM."
+else
+  next="TDM is installed but not enabled as your login screen (see above)."
+fi
+
 echo >&2
 /usr/bin/tdm check 2>&1 | sed 's/^/    /' >&2 || true
 cat >&2 <<EOF
 
 ${C}Next:${Z}
-    reboot to see TDM.  Customise it in /etc/tdm/greeter.conf
+    $next
+    Customise it in /etc/tdm/greeter.conf
     guide:   https://github.com/$REPO/blob/main/docs/CUSTOMISING.md
     preview: TDM_WINDOWED=1 tdm-greeter
+    check:   tdm-greeter --check
     remove:  curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | bash -s -- --uninstall
+
+${C}If the login screen ever fails to appear:${Z}
+    press Ctrl+Alt+F2, log in on the text console and run
+        sudo tomos-dm previous      # back to the login screen you had before
+        tdm check                   # what TDM sees
+        less /var/lib/tdm/greeter.log   # why the greeter last exited
 EOF

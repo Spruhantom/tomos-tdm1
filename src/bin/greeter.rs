@@ -4,9 +4,7 @@
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
-#[cfg(test)]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -196,6 +194,144 @@ fn first_existing(configured: &Option<PathBuf>, defaults: &[&str]) -> Option<Pat
         .cloned()
         .chain(defaults.iter().map(PathBuf::from))
         .find(|p| p.is_file())
+}
+
+const ICON_FONT: &str = "/usr/share/fonts/tdm/TDMIcons.otf";
+
+/// How serious a pre-flight finding is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Ok,
+    Warn,
+    Fail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Finding {
+    level: Level,
+    message: String,
+}
+
+fn finding(level: Level, message: impl Into<String>) -> Finding {
+    Finding { level, message: message.into() }
+}
+
+/// Everything `--check` verifies before TDM is made the login screen.
+///
+/// Only problems that would leave the machine without a usable login screen
+/// are `Fail`; cosmetic ones (a missing wallpaper, no icon font) are `Warn`, so
+/// an untidy but working setup still installs.
+fn preflight(
+    config: &Config,
+    config_path: &Path,
+    config_explicit: bool,
+    sessions: usize,
+    icon_font: &Path,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+
+    match (config_path.is_file(), config_explicit) {
+        (true, _) => findings.push(finding(Level::Ok, format!("settings: {}", config_path.display()))),
+        (false, true) => findings.push(finding(
+            Level::Fail,
+            format!("TDM_CONFIG points at a settings file that does not exist: {}", config_path.display()),
+        )),
+        (false, false) => findings.push(finding(
+            Level::Warn,
+            format!("no settings file at {}; built-in defaults are used", config_path.display()),
+        )),
+    }
+
+    // A custom stylesheet that is not there is the classic reason a login
+    // screen looks wrong after a reinstall; refuse to switch to TDM until it is
+    // fixed, since the whole point is not to hand the machine a broken screen.
+    match &config.css {
+        Some(path) if path.is_file() => {
+            findings.push(finding(Level::Ok, format!("custom CSS: {}", path.display())));
+        }
+        Some(path) => findings.push(finding(Level::Fail, format!("custom CSS not found: {}", path.display()))),
+        None => findings.push(finding(Level::Ok, "custom CSS: none")),
+    }
+
+    for (kind, path) in [("background", &config.background), ("logo", &config.logo)] {
+        if let Some(path) = path {
+            if path.is_file() {
+                findings.push(finding(Level::Ok, format!("{kind}: {}", path.display())));
+            } else {
+                findings.push(finding(
+                    Level::Warn,
+                    format!("{kind} not found, the bundled one is used: {}", path.display()),
+                ));
+            }
+        }
+    }
+
+    if sessions == 0 {
+        findings.push(finding(
+            Level::Fail,
+            "no desktop sessions found; nobody could log in from this screen",
+        ));
+    } else {
+        findings.push(finding(Level::Ok, format!("{sessions} desktop session(s) found")));
+    }
+
+    if icon_font.is_file() {
+        findings.push(finding(Level::Ok, format!("icon font: {}", icon_font.display())));
+    } else {
+        findings.push(finding(
+            Level::Warn,
+            format!("icon font missing ({}); icons fall back to your system font", icon_font.display()),
+        ));
+    }
+
+    findings
+}
+
+/// `tdm-greeter --check`: validate the setup without opening a window, so the
+/// installer can refuse to switch login screens onto a broken configuration.
+fn check_mode() -> glib::ExitCode {
+    let explicit = std::env::var_os("TDM_CONFIG");
+    let path = explicit
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(tdm::config::DEFAULT_PATH));
+    let config = Config::load();
+    let (sessions, warnings) = session::discover_sessions(&config.session_dirs);
+    let findings = preflight(&config, &path, explicit.is_some(), sessions.len(), Path::new(ICON_FONT));
+
+    print_line(&format!("tdm-greeter {} — checking the login screen", tdm::VERSION));
+    let mut failures = 0;
+    for item in &findings {
+        let level = match item.level {
+            Level::Ok => "ok  ",
+            Level::Warn => "warn",
+            Level::Fail => "FAIL",
+        };
+        if item.level == Level::Fail {
+            failures += 1;
+        }
+        print_line(&format!("{level}  {}", item.message));
+    }
+    for warning in &warnings {
+        print_line(&format!("warn  session: {warning}"));
+    }
+
+    if failures == 0 {
+        print_line("No blocking problems found.");
+        glib::ExitCode::SUCCESS
+    } else {
+        print_line(&format!(
+            "{failures} blocking problem(s): this setup would not give you a usable login screen."
+        ));
+        glib::ExitCode::FAILURE
+    }
+}
+
+/// `--safe-mode` (or `TDM_SAFE_MODE=1`): start with built-in defaults, ignoring
+/// `/etc/tdm/greeter.conf`. The session supervisor uses this after repeated
+/// crashes, so a broken setting cannot cost you the login screen.
+fn safe_mode_requested(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--safe-mode") || std::env::var_os("TDM_SAFE_MODE").is_some()
 }
 
 /// The monitor's own scale factor, used by `scale = auto` (HiDPI laptops).
@@ -449,8 +585,10 @@ fn power_button(icon: &str, text: &str, action: &'static str, question: &'static
     button
 }
 
-fn build(app: &gtk::Application) {
-    let config = Config::load();
+fn build(app: &gtk::Application, safe: bool) {
+    // Safe mode ignores the settings file: the supervisor only gets here after
+    // the greeter crashed repeatedly, and those settings are the likely cause.
+    let config = if safe { Config::default() } else { Config::load() };
     let scale = config.scale.resolve(display_scale());
     let mut state = if config.remember { State::load_from(&State::path()) } else { State::default() };
     // An attempt still in the file means greetd came back to us instead of
@@ -630,7 +768,9 @@ fn build(app: &gtk::Application) {
     actions.append(&cancel);
     card.append(&actions);
 
-    let initial_status = if sessions.is_empty() {
+    let initial_status = if safe {
+        "SAFE MODE — your settings are ignored. If this keeps happening, press Ctrl+Alt+F2, log in and run: sudo tomos-dm previous".to_owned()
+    } else if sessions.is_empty() {
         "No Wayland or X11 sessions are installed.".to_owned()
     } else if let Some((_, session)) = &failed {
         format!(
@@ -640,7 +780,7 @@ fn build(app: &gtk::Application) {
         String::new()
     };
     let status = label(&initial_status, "tdm-status");
-    if !sessions.is_empty() && failed.is_some() {
+    if safe || (!sessions.is_empty() && failed.is_some()) {
         status.add_css_class("error");
     }
     status.set_wrap(true);
@@ -780,6 +920,9 @@ fn main() -> glib::ExitCode {
         print_line(&format!("tdm-greeter {}", tdm::VERSION));
         return glib::ExitCode::SUCCESS;
     }
+    if args.iter().any(|a| a == "--check") {
+        return check_mode();
+    }
     if args.iter().any(|a| a == "--print-css") {
         let config = Config::load();
         // Without a display there is nothing to detect, so auto means 1x
@@ -787,11 +930,15 @@ fn main() -> glib::ExitCode {
         print_line(&build_css(config.theme, config.scale.resolve(1.0)));
         return glib::ExitCode::SUCCESS;
     }
+    let safe = safe_mode_requested(&args);
+    if safe {
+        eprintln!("tdm-greeter: safe mode, ignoring /etc/tdm/greeter.conf");
+    }
     let app = gtk::Application::builder()
         .application_id("org.tomos.DisplayManager.Greeter")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(build);
+    app.connect_activate(move |app| build(app, safe));
     // GTK must not see our own flags.
     app.run_with_args(&args[..1])
 }
@@ -838,6 +985,88 @@ mod tests {
         assert!(!css.contains("font-size: 36px"));
         // Colours must survive unchanged.
         assert!(css.contains("#ff2d96") && css.contains("#00f0ff"));
+    }
+
+    fn blocking(findings: &[Finding]) -> Vec<&str> {
+        findings.iter().filter(|f| f.level == Level::Fail).map(|f| f.message.as_str()).collect()
+    }
+
+    #[test]
+    fn a_complete_setup_has_no_blocking_problems() {
+        let mut config = Config::default();
+        let existing = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        config.css = Some(existing);
+        let findings = preflight(
+            &config,
+            Path::new("/nonexistent/greeter.conf"),
+            false,
+            2,
+            Path::new("/nonexistent/font.otf"),
+        );
+        assert_eq!(blocking(&findings), Vec::<&str>::new(), "{findings:?}");
+        assert!(findings.iter().any(|f| f.message.contains("2 desktop session(s)")));
+    }
+
+    #[test]
+    fn a_missing_custom_css_blocks_the_install() {
+        let mut config = Config::default();
+        config.css = Some(PathBuf::from("/nonexistent/style.css"));
+        let findings = preflight(
+            &config,
+            Path::new("/nonexistent/greeter.conf"),
+            false,
+            1,
+            Path::new("/nonexistent/font.otf"),
+        );
+        assert_eq!(blocking(&findings), ["custom CSS not found: /nonexistent/style.css"]);
+    }
+
+    #[test]
+    fn an_explicit_missing_settings_file_blocks_the_install() {
+        let findings = preflight(
+            &Config::default(),
+            Path::new("/nonexistent/greeter.conf"),
+            true,
+            1,
+            Path::new("/nonexistent/font.otf"),
+        );
+        assert!(blocking(&findings).iter().any(|m| m.contains("TDM_CONFIG")));
+    }
+
+    #[test]
+    fn a_machine_without_sessions_blocks_the_install() {
+        let findings = preflight(
+            &Config::default(),
+            Path::new("/nonexistent/greeter.conf"),
+            false,
+            0,
+            Path::new("/nonexistent/font.otf"),
+        );
+        assert!(blocking(&findings).iter().any(|m| m.contains("no desktop sessions")));
+    }
+
+    #[test]
+    fn a_missing_icon_font_is_only_a_warning() {
+        let findings = preflight(
+            &Config::default(),
+            Path::new("/nonexistent/greeter.conf"),
+            false,
+            1,
+            Path::new("/nonexistent/font.otf"),
+        );
+        assert!(blocking(&findings).is_empty());
+        assert!(findings.iter().any(|f| f.level == Level::Warn && f.message.contains("icon font missing")));
+    }
+
+    #[test]
+    fn safe_mode_is_asked_for_by_flag_or_environment() {
+        let args = |extra: &str| vec!["tdm-greeter".to_owned(), extra.to_owned()];
+        std::env::remove_var("TDM_SAFE_MODE");
+        assert!(safe_mode_requested(&args("--safe-mode")));
+        assert!(!safe_mode_requested(&args("--print-css")));
+        std::env::set_var("TDM_SAFE_MODE", "1");
+        assert!(safe_mode_requested(&args("")));
+        std::env::remove_var("TDM_SAFE_MODE");
     }
 
     #[test]

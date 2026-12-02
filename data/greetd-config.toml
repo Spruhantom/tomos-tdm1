@@ -1,6 +1,9 @@
 # Tom OS — greetd runs the TomOS Display Manager (TDM) greeter inside the
 # cage kiosk compositor. Managed by tomos-display-manager.
 #
+# The greeter runs through /usr/bin/tdm-session, which starts cage and restarts
+# it if it crashes, switching to a safe mode that ignores /etc/tdm/greeter.conf.
+#
 # GDK_DEBUG=no-portals / NO_AT_BRIDGE=1: the _greetd user has no desktop
 # portal or accessibility bus, so skip them instead of waiting on D-Bus.
 # GSK_RENDERER=cairo: robust software rendering on any GPU (incl. VMs).
@@ -8,5 +11,5 @@
 vt = 7
 
 [default_session]
-command = "env GDK_DEBUG=no-portals NO_AT_BRIDGE=1 GSK_RENDERER=cairo cage -s -m last -- /usr/bin/tdm-greeter"
+command = "env GDK_DEBUG=no-portals NO_AT_BRIDGE=1 GSK_RENDERER=cairo /usr/bin/tdm-session"
 user = "_greetd"

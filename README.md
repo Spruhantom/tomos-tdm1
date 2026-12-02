@@ -55,6 +55,7 @@ You need GTK 4.12 or newer and systemd. The prebuilt binary is for x86_64; on ot
 - **User picker** for normal accounts, plus "Other user…". It can be switched to a plain username box.
 - **Remembers** the last user and desktop. Passwords are never stored.
 - **Recovers from a broken desktop**: if the desktop you picked does not start, the next login screen says which one failed, preselects a different desktop and points at `Ctrl+Alt+F2`.
+- **Keeps the login screen alive**: a small supervisor (`tdm-session`) restarts the greeter if it crashes, switches to a safe mode that ignores your settings after three quick failures, and keeps the last crash in `/var/lib/tdm/greeter.log`. `tdm-greeter --check` validates the setup, and the installer refuses to switch to a login screen that would not work.
 - **Sessions**: lists Wayland and X11 desktops from the XDG data directories, with Tom OS first. It sets `XDG_SESSION_TYPE`, `XDG_SESSION_DESKTOP` and `XDG_CURRENT_DESKTOP`. X11 desktops are started with `startx` and hidden if xinit isn't installed.
 - **Four themes**: `neon`, `dark`, `light` and `high-contrast`, plus your own CSS on top.
 - **Readable on any screen**: `scale = auto` draws the login screen at the monitor's scale factor, so a HiDPI laptop is not stuck with a tiny login screen; a number overrides it.
@@ -111,22 +112,28 @@ tdm list-users        # accounts in the user picker
 tdm config            # settings exactly as TDM reads them
 tdm check             # sessions, greetd setup, theme, custom CSS
 tdm-greeter --print-css           # the CSS of the current theme
+tdm-greeter --check               # would this setup give you a working login screen?
 TDM_WINDOWED=1 tdm-greeter        # preview in a window
+TDM_SAFE_MODE=1 tdm-greeter       # preview without reading /etc/tdm/greeter.conf
 sudo tomos-dm tdm | ly | status   # Tom OS: switch login screen
+sudo tomos-dm previous            # Tom OS: back to the login screen you had before
 ```
 
 ## How it fits together
 
 ```
 systemd ─► greetd.service (display-manager.service, VT 7)
-             └─► cage -s -m last -- tdm-greeter   (greeter user: _greetd or greeter)
-                    └─ greetd IPC ($GREETD_SOCK) ─► PAM ─► your desktop session
+             └─► /usr/bin/tdm-session          (greeter user: _greetd or greeter)
+                    └─► cage -s -m last -- tdm-greeter   (restarted if it crashes)
+                           └─ greetd IPC ($GREETD_SOCK) ─► PAM ─► your desktop session
 ```
 
 | Path | Purpose |
 |---|---|
 | `/usr/bin/tdm-greeter` | the greeter |
+| `/usr/bin/tdm-session` | keeps the greeter alive and falls back to safe mode |
 | `/usr/bin/tdm` | the command-line helper |
+| `/var/lib/tdm/greeter.log` | how the greeter last exited (previous run in `.previous`) |
 | `/usr/bin/tomos-dm` | Tom OS: switch between TDM and ly |
 | `/etc/greetd/config.toml` | runs `cage … tdm-greeter` on VT 7 |
 | `/etc/tdm/greeter.conf` | your settings |
@@ -151,7 +158,7 @@ Then run `TDM_SOURCE_DIR=$PWD bash install.sh --from-source` to install your bui
 
 Every push runs [GitHub Actions](.github/workflows/ci.yml):
 
-- **Build and unit tests** on Ubuntu 24.04: 29 tests covering settings, users, remembered state, session parsing, full greetd conversations against a mock socket, and the theme CSS. Then the greeter is started on a virtual screen with a custom theme and CSS, and must still be running 8 seconds later.
+- **Build and unit tests** on Ubuntu 24.04: 59 tests covering settings, users, remembered state, session parsing, full greetd conversations against a mock socket, the theme CSS, the `--check` pre-flight and safe mode. Then the greeter is started on a virtual screen with a custom theme and CSS, and must still be running 8 seconds later; `--check` must accept a working setup and reject a missing stylesheet; and the crash supervisor must restart a failing greeter and switch it to safe mode.
 - **The one-line installer** on clean Ubuntu 24.04, Debian 13, Fedora, Arch and openSUSE Tumbleweed systems. Each one installs, checks every file, the greetd user and that every icon is found in TDM Icons, reinstalls (your settings must survive) and uninstalls.
 - **The build-from-source path** on Ubuntu 24.04. Its own Rust is too old, so this also tests the automatic Rust download.
 
@@ -159,8 +166,18 @@ Tagging `v*` builds the release download used by the installer ([release.yml](.g
 
 ## If the login screen doesn't start
 
-Press `Ctrl+Alt+F2`, log in on the text console and run `tdm check` and `journalctl -b -u greetd`.
-To go back to your previous login screen, run the uninstaller (`… | bash -s -- --uninstall`), or on Tom OS `sudo tomos-dm ly`. Then reboot.
+TDM already keeps its own screen alive: if the greeter crashes it is restarted, and after three quick failures it starts in **safe mode** with `/etc/tdm/greeter.conf` ignored (the screen says so). The last crash is in `/var/lib/tdm/greeter.log`.
+
+If the screen is still unusable, press `Ctrl+Alt+F2`, log in on the text console and run:
+
+```sh
+sudo tomos-dm previous          # back to the login screen you had before TDM
+tdm check                       # what TDM sees
+sudo tdm-greeter --check        # validate the settings, CSS and sessions
+journalctl -b -u greetd         # what greetd saw
+```
+
+To remove TDM completely instead, run the uninstaller (`… | bash -s -- --uninstall`), or on Tom OS `sudo tomos-dm ly`. Then reboot.
 
 ## Related
 
