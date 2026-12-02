@@ -3,6 +3,7 @@
 #   tomos-dm status     show the active display manager
 #   tomos-dm tdm        TomOS Display Manager (greetd + TDM, default)
 #   tomos-dm ly         ly terminal display manager (fallback)
+#   tomos-dm previous   switch back to the login screen you had before TDM
 set -e
 case "${1:-status}" in
   status)
@@ -17,5 +18,18 @@ case "${1:-status}" in
     systemctl disable greetd.service 2>/dev/null || true
     systemctl enable --force ly.service
     echo "ly will be used at next boot." ;;
-  *) echo "usage: tomos-dm [status|tdm|ly]" >&2; exit 2 ;;
+  previous)
+    # Written by install.sh before it switched to TDM. Useful from a text
+    # console (Ctrl+Alt+F2) when the login screen does not come up.
+    [ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+    prev=$(cat /var/lib/tdm/previous-dm 2>/dev/null || true)
+    if [ -z "$prev" ] || [ "$prev" = greetd.service ]; then
+      echo "No previous login screen was recorded, so there is nothing to go back to." >&2
+      echo "Try: systemctl disable greetd.service; systemctl enable --force gdm3.service" >&2
+      exit 1
+    fi
+    systemctl disable greetd.service 2>/dev/null || true
+    systemctl enable --force "$prev"
+    echo "Login screen switched back to $prev (next boot)." ;;
+  *) echo "usage: tomos-dm [status|tdm|ly|previous]" >&2; exit 2 ;;
 esac

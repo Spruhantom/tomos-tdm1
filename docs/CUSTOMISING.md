@@ -190,6 +190,12 @@ css = /etc/tdm/style.css
 Your CSS is loaded **after** the theme, so your rules win. Start from a theme
 that's close to what you want and only override what you need.
 
+Check a change before you log out: `tdm-greeter --print-css` shows the CSS TDM
+will use, and `sudo tdm-greeter --check` validates your settings, the file and
+the installed sessions. A stylesheet that stops the login screen starting does
+not lock you out: after three quick failures the greeter starts in **safe
+mode**, ignoring `/etc/tdm/greeter.conf`, and says so on screen.
+
 Example: a green "matrix" look:
 
 ```css

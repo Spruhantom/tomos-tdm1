@@ -1,0 +1,96 @@
+#!/bin/sh
+# tdm-session — run the TDM login screen and keep it alive.
+#
+# greetd runs this instead of starting the greeter directly. If the greeter or
+# cage dies straight away — a driver change, a GTK upgrade, a broken setting —
+# this restarts it here, and after a few quick failures starts the greeter in
+# safe mode, which ignores /etc/tdm/greeter.conf. The machine keeps a login
+# screen instead of ending up in a greetd restart loop with no way in.
+#
+# The last crash is kept in /var/lib/tdm/greeter.log (and the run before it in
+# greeter.log.previous), readable from a text console.
+#
+# Tunables (environment): TDM_GREETER, TDM_CAGE, TDM_STATE, TDM_FAST_FAIL,
+# TDM_FAILS_BEFORE_SAFE, TDM_FAILS_BEFORE_SLOW, TDM_DELAY, TDM_DELAY_SAFE,
+# TDM_DELAY_SLOW.
+set -u
+
+GREETER=${TDM_GREETER:-/usr/bin/tdm-greeter}
+CAGE=${TDM_CAGE:-cage}
+STATE_DIR=${TDM_STATE:-/var/lib/tdm}
+LOG="$STATE_DIR/greeter.log"
+
+# A run shorter than this counts as a crash rather than a finished login.
+FAST_FAIL=${TDM_FAST_FAIL:-10}
+BEFORE_SAFE=${TDM_FAILS_BEFORE_SAFE:-3}
+BEFORE_SLOW=${TDM_FAILS_BEFORE_SLOW:-6}
+DELAY=${TDM_DELAY:-1}
+DELAY_SAFE=${TDM_DELAY_SAFE:-3}
+DELAY_SLOW=${TDM_DELAY_SLOW:-30}
+
+RECOVERY="If the login screen keeps failing: press Ctrl+Alt+F2, log in, and run 'sudo tomos-dm previous'."
+
+log() { printf 'tdm-session: %s\n' "$*" >&2; }
+
+# greetd ends us when a login succeeds or the service is restarted; that is not
+# a reason to complain or to linger.
+trap 'exit 0' TERM INT HUP
+
+# The subshell matters: a failed redirection on the `:` special builtin makes
+# dash exit the whole script, which would take the login screen down with it.
+if ! ( : >>"$LOG" ) 2>/dev/null; then
+  LOG=""
+  log "cannot write $STATE_DIR/greeter.log; continuing without a crash log"
+fi
+
+fails=0
+stage=0   # 0 normal, 1 safe mode, 2 safe mode with a long pause
+while :; do
+  extra=""
+  [ "$stage" -ge 1 ] && extra="--safe-mode"
+
+  if [ -n "$LOG" ]; then
+    [ -f "$LOG" ] && mv -f "$LOG" "$LOG.previous" 2>/dev/null
+    printf 'tdm-session: starting the greeter (stage %s)\n' "$stage" >>"$LOG"
+  fi
+
+  started=$(date +%s)
+  if [ -n "$LOG" ]; then
+    # shellcheck disable=SC2086  # $extra is a deliberate flag list
+    "$CAGE" -s -m last -- "$GREETER" $extra 2>>"$LOG"
+  else
+    # shellcheck disable=SC2086
+    "$CAGE" -s -m last -- "$GREETER" $extra
+  fi
+  status=$?
+  elapsed=$(( $(date +%s) - started ))
+
+  if [ "$status" -eq 0 ] && [ "$elapsed" -ge "$FAST_FAIL" ]; then
+    [ "$stage" -ne 0 ] && log "the login screen works again; leaving safe mode"
+    fails=0
+  else
+    fails=$((fails + 1))
+    log "greeter exited with status $status after ${elapsed}s (failure $fails)"
+  fi
+
+  next=0
+  delay=$DELAY
+  if [ "$fails" -ge "$BEFORE_SLOW" ]; then
+    next=2
+    delay=$DELAY_SLOW
+  elif [ "$fails" -ge "$BEFORE_SAFE" ]; then
+    next=1
+    delay=$DELAY_SAFE
+  fi
+
+  if [ "$next" -gt "$stage" ]; then
+    case "$next" in
+      1) log "starting the login screen in safe mode, ignoring /etc/tdm/greeter.conf" ;;
+      2) log "the login screen keeps failing; retrying every ${delay}s in safe mode" ;;
+    esac
+    log "$RECOVERY"
+  fi
+  stage=$next
+
+  sleep "$delay"
+done

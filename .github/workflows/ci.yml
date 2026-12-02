@@ -31,6 +31,28 @@ jobs:
           # timeout (124) means it was still running happily after 8 seconds
           [ "${code:-0}" = 124 ] || { echo "greeter exited early with ${code:-0}"; exit 1; }
           ! grep -q 'custom CSS' greeter.log
+      - name: Check the login screen configuration
+        run: |
+          mkdir -p ci-sessions/wayland-sessions
+          printf '[Desktop Entry]\nName=CI Desktop\nExec=true\nType=Application\n' > ci-sessions/wayland-sessions/ci.desktop
+          printf 'theme = light\ncss = %s/ci.css\nsession_dirs = %s/ci-sessions\n' "$PWD" "$PWD" > ci-check.conf
+          TDM_CONFIG=$PWD/ci-check.conf ./target/release/tdm-greeter --check
+          # A missing stylesheet must block the install, not slip through.
+          printf 'css = %s/nope.css\nsession_dirs = %s/ci-sessions\n' "$PWD" "$PWD" > ci-broken.conf
+          if TDM_CONFIG=$PWD/ci-broken.conf ./target/release/tdm-greeter --check; then
+            echo "--check accepted a missing CSS file"; exit 1
+          fi
+      - name: The supervisor keeps a login screen through a crash loop
+        run: |
+          mkdir -p /tmp/tdm-sup
+          TDM_CAGE=/bin/false TDM_GREETER=/bin/true TDM_STATE=/tmp/tdm-sup \
+          TDM_FAST_FAIL=0 TDM_FAILS_BEFORE_SAFE=2 TDM_FAILS_BEFORE_SLOW=3 \
+          TDM_DELAY=0 TDM_DELAY_SAFE=0 TDM_DELAY_SLOW=0 \
+            timeout 5 ./data/tdm-session 2> supervisor.log || true
+          cat supervisor.log
+          grep -q 'safe mode' supervisor.log
+          grep -q 'tomos-dm previous' supervisor.log
+          test -s /tmp/tdm-sup/greeter.log
       - name: Package
         run: scripts/package.sh
       - uses: actions/upload-artifact@v4
@@ -60,6 +82,10 @@ jobs:
         with: { name: tdm-x86_64-linux, path: artifact }
       - name: Install with the one-line installer
         run: |
+          # A desktop session exists on any real machine; the installer now
+          # refuses to switch to a login screen that has none.
+          mkdir -p /usr/share/wayland-sessions
+          printf '[Desktop Entry]\nName=CI Desktop\nExec=true\nType=Application\n' > /usr/share/wayland-sessions/ci.desktop
           TDM_TARBALL=$PWD/artifact/tdm-x86_64-linux.tar.gz bash install.sh --yes
       - name: Check the install
         run: |
@@ -67,7 +93,8 @@ jobs:
           tdm --version
           LD_BIND_NOW=1 tdm-greeter --version
           test -x /usr/bin/tomos-dm
-          grep -q tdm-greeter /etc/greetd/config.toml
+          test -x /usr/bin/tdm-session
+          grep -q tdm-session /etc/greetd/config.toml
           u=$(sed -n 's/^user *= *"\(.*\)"/\1/p' /etc/greetd/config.toml); id "$u"
           grep -q "$u" /etc/polkit-1/rules.d/50-tdm-greeter.rules
           test -f /etc/tdm/greeter.conf && test -f /usr/share/tdm/logo.png
@@ -92,7 +119,7 @@ jobs:
           if [ -e /usr/bin/tdm-greeter ] || [ -e /usr/bin/tdm ]; then echo "TDM still installed"; exit 1; fi
           if ls /usr/share/tdm/*.before-tdm /usr/bin/*.before-tdm 2>/dev/null | grep .; then echo "backed up our own files"; exit 1; fi
           grep -q 'KEEP ME' /etc/tdm/greeter.conf   # settings are kept
-          if grep -qs tdm-greeter /etc/greetd/config.toml; then echo "greetd still points at TDM"; exit 1; fi
+          if grep -qs -e tdm-greeter -e tdm-session /etc/greetd/config.toml; then echo "greetd still points at TDM"; exit 1; fi
 
   from-source:
     # Ubuntu 24.04's own Rust is too old, so this also tests the rustup fallback
@@ -102,5 +129,8 @@ jobs:
       - run: apt-get update -qq && apt-get install -y -qq curl ca-certificates
       - uses: actions/checkout@v4
       - name: Install from source
-        run: TDM_SOURCE_DIR=$PWD bash install.sh --yes --from-source
+        run: |
+          mkdir -p /usr/share/wayland-sessions
+          printf '[Desktop Entry]\nName=CI Desktop\nExec=true\nType=Application\n' > /usr/share/wayland-sessions/ci.desktop
+          TDM_SOURCE_DIR=$PWD bash install.sh --yes --from-source
       - run: tdm --version && LD_BIND_NOW=1 tdm-greeter --version && tdm check
