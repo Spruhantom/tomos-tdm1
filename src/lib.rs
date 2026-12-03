@@ -10,9 +10,11 @@
 //! * [`greetd`]  – the greetd JSON IPC protocol and login conversation
 //! * [`power`]   – suspend / restart / shut down through logind and polkit
 //! * [`style`]   – scaling the theme CSS for HiDPI screens
+//! * [`i18n`]    – optional translations of the user-visible strings
 
 pub mod config;
 pub mod greetd;
+pub mod i18n;
 pub mod power;
 pub mod session;
 pub mod state;

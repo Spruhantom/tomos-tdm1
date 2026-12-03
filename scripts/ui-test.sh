@@ -206,6 +206,10 @@ TDM_CONFIG=$work/conf TDM_STATE=$work/state TDM_TRACE_UI=1 "$greeter" > "$work/r
 g=$!
 sleep 2
 expect_power_refused "$work/refuse.log" || { cat "$work/refuse.log"; exit 1; }
+# A greyed-out button cannot show a tooltip, so the reason must be on screen.
+grep -q 'power note: Power actions are not allowed here (polkit). Hold the power button' "$work/refuse.log" \
+  || { cat "$work/refuse.log"; echo "the refusal is not visible on the screen"; exit 1; }
+echo "  the reason is written next to the buttons, not only in a tooltip"
 kill "$g" 2>/dev/null || true
 g=
 sleep 1
@@ -232,6 +236,32 @@ expect_power "$work/freeze.log" false || { cat "$work/freeze.log"; exit 1; }
 wait_for 'Wrong username or password' "$work/freeze.log" 20 || { cat "$work/freeze.log"; echo "the refused sign-in was not reported"; exit 1; }
 expect_power_frozen_then_back "$work/freeze.log" || { cat "$work/freeze.log"; exit 1; }
 
-echo "all virtual-screen checks passed"
 kill "$g" "$mock" 2>/dev/null || true
+g=
+mock=
+sleep 1
+
+echo "=== stuck_retry returns to the login screen instead of a dead end ==="
+printf 'stuck_retry = true\n' >> "$work/conf"
+python3 scripts/fake-greetd.py "$work/retry.sock" hang >> "$work/mock.log" 2>&1 &
+mock=$!
+for _ in $(seq 1 50); do [ -S "$work/retry.sock" ] && break; sleep 0.1; done
+TDM_CONFIG=$work/conf TDM_STATE=$work/state TDM_TRACE_UI=1 GREETD_SOCK=$work/retry.sock \
+  "$greeter" > "$work/retry.log" 2>&1 &
+g=$!
+sleep 2
+win=$(win_now)
+xdotool windowfocus "$win"
+xdotool type --delay 30 'secret'
+xdotool key Return
+wait_for 'status: Starting your desktop' "$work/retry.log" 20 || { cat "$work/retry.log"; echo "the sign-in never reached Starting"; exit 1; }
+wait_for 'taking unusually long' "$work/retry.log" 60 || { cat "$work/retry.log"; echo "no stuck notice"; exit 1; }
+wait_for 'Returning to the login screen' "$work/retry.log" 30 || { cat "$work/retry.log"; echo "the greeter did not give up on the stuck sign-in"; exit 1; }
+for _ in $(seq 1 20); do kill -0 "$g" 2>/dev/null || break; sleep 1; done
+if kill -0 "$g" 2>/dev/null; then cat "$work/retry.log"; echo "the greeter kept the dead end"; exit 1; fi
+echo "  the greeter exited, so greetd starts a fresh login screen"
+kill "$mock" 2>/dev/null || true
+mock=
+
+echo "all virtual-screen checks passed"
 exit 0

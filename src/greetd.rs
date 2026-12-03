@@ -5,6 +5,7 @@
 //! form is used to answer the *first* secret PAM prompt; any further prompts
 //! (one-time codes, expired-password changes, …) are forwarded to the UI.
 
+use crate::i18n::t;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -222,7 +223,7 @@ fn converse(
 fn friendly_auth_error(description: &str) -> String {
     let d = description.to_ascii_lowercase();
     if d.contains("auth") || d.contains("password") || d.is_empty() {
-        "Wrong username or password.".to_owned()
+        t("Wrong username or password.").to_owned()
     } else {
         format!("Sign-in refused: {description}")
     }
