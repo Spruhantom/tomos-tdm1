@@ -127,7 +127,15 @@ $ tdm 2fa enable alice
 ```
 
 Directory accounts get their second factor from the server — an IPA OTP token,
-for example, which `pam_sss` asks for during the sign-in. The login screen shows a field for whatever PAM asks, so that prompt
+for example, which `pam_sss` asks for during the sign-in. `tdm 2fa status
+alice` says exactly that instead of reporting no local secret:
+
+```
+$ tdm 2fa status alice
+Second factor for alice:    on the directory server (not a local account)
+Enroll it there, e.g. 'ipa otptoken-add --owner=alice --type=totp --qrcode';
+pam_sss asks for the code at sign-in. See docs/DIRECTORY-ACCOUNTS.md.
+``` The login screen shows a field for whatever PAM asks, so that prompt
 works the same way; `tdm 2fa status` reports the code prompt only for
 `pam_google_authenticator`. See [Two-factor sign-in](TWO-FACTOR.md) for the
 local case.

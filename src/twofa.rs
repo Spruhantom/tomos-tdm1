@@ -180,6 +180,16 @@ pub fn locate(user: &str, local: &str, nss: Option<&str>) -> Account {
     Account::Unknown
 }
 
+/// What `tdm 2fa status` says for a directory account: there is no local
+/// secret file to inspect, and the token is enrolled on the server instead.
+pub fn directory_status(user: &str) -> String {
+    format!(
+        "Second factor for {user}:    on the directory server (not a local account)\n\
+         Enroll it there, e.g. 'ipa otptoken-add --owner={user} --type=totp --qrcode';\n\
+         pam_sss asks for the code at sign-in. See docs/DIRECTORY-ACCOUNTS.md."
+    )
+}
+
 /// Accounts that already have a secret file in their home directory.
 ///
 /// Other accounts' homes are only readable as root, so the greeter-user view
@@ -348,6 +358,17 @@ mod tests {
         // does not, and her home is not on this disk.
         let nss = format!("{LOCAL}{ALICE_NSS}");
         assert_eq!(locate("alice", LOCAL, Some(&nss)), Account::Directory);
+    }
+
+    #[test]
+    fn a_directory_account_gets_a_status_line_not_an_error() {
+        let text = directory_status("alice");
+        assert_eq!(
+            text.lines().next(),
+            Some("Second factor for alice:    on the directory server (not a local account)")
+        );
+        assert!(text.contains("ipa otptoken-add --owner=alice"));
+        assert!(text.contains("pam_sss"));
     }
 
     #[test]
