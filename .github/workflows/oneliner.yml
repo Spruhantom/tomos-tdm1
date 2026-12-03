@@ -2,6 +2,11 @@ name: one-line install
 # Runs the exact command from the README against the public repo and latest release.
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Install this tag's assets. A draft release is downloaded with the workflow token, since its assets are not public; empty installs the latest public release."
+        required: false
+        default: ""
   release:
     types: [published]
   schedule:
@@ -17,13 +22,26 @@ jobs:
     steps:
       - name: curl
         run: |
-          if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq curl ca-certificates; fi
-          if command -v dnf >/dev/null; then dnf install -y -q curl tar gzip; fi
-          if command -v pacman >/dev/null; then pacman -Sy --noconfirm --needed curl tar gzip; fi
+          if command -v apt-get >/dev/null; then apt-get update -qq && apt-get install -y -qq curl ca-certificates gh; fi
+          if command -v dnf >/dev/null; then dnf install -y -q curl tar gzip gh; fi
+          if command -v pacman >/dev/null; then pacman -Sy --noconfirm --needed curl tar gzip github-cli; fi
       - name: curl -fsSL .../install.sh | bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
         run: |
           mkdir -p /usr/share/wayland-sessions
           printf '[Desktop Entry]\nName=CI Desktop\nExec=true\nType=Application\n' > /usr/share/wayland-sessions/ci.desktop
+          if [ -n "$RELEASE_TAG" ]; then
+            # A draft release's assets are not downloadable without a token:
+            # hand install.sh the local tarball instead of the public URL.
+            mkdir -p /tmp/release
+            gh release download "$RELEASE_TAG" --repo "$REPO" \
+              --pattern 'tdm-x86_64-linux.tar.gz*' --dir /tmp/release
+            echo "assets of $RELEASE_TAG:" && ls -l /tmp/release
+            export TDM_TARBALL=/tmp/release/tdm-x86_64-linux.tar.gz
+          fi
           curl -fsSL https://raw.githubusercontent.com/Spruhantom/tomos-tdm1/main/install.sh | bash -s -- --yes 2>&1 | tee install.log
       - name: Used the prebuilt release
         run: |

@@ -31,13 +31,16 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           title="TDM ${tag#v}"
           notes=".github/release-notes/${tag}.md"
+          # The release starts as a draft: draft assets are not public, so a
+          # distro where the install breaks never leaves a live release. It is
+          # un-drafted only after the install test below passes.
           if ! gh release view "$tag" >/dev/null 2>&1; then
             if [ -f "$notes" ]; then
-              gh release create "$tag" --title "$title" --notes-file "$notes"
+              gh release create "$tag" --draft --title "$title" --notes-file "$notes"
             else
               # No hand-written notes for this tag: GitHub's list of merged
               # pull requests is better than a template that went stale.
-              gh release create "$tag" --title "$title" --generate-notes
+              gh release create "$tag" --draft --title "$title" --generate-notes
             fi
           fi
           gh release upload "$tag" dist/tdm-x86_64-linux.tar.gz dist/tdm-x86_64-linux.tar.gz.sha256 --clobber
@@ -48,7 +51,7 @@ jobs:
           # test explicitly, on the default branch whose install.sh it uses.
           previous=$(gh run list --workflow=oneliner.yml --event=workflow_dispatch \
             --limit 1 --json databaseId --jq '.[0].databaseId // ""')
-          gh workflow run oneliner.yml
+          gh workflow run oneliner.yml -f "release_tag=$tag"
 
           # Find the run we just asked for, without mistaking the weekly
           # schedule or the previous release's run for it.
@@ -69,6 +72,11 @@ jobs:
           if ! gh run watch "$run_id" --exit-status --interval 30; then
             gh run view "$run_id" --json jobs --jq '.jobs[] | "\(.conclusion)\t\(.name)"'
             echo "::error::install test failed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run_id}"
+            echo "::error::$tag stays a draft release; fix the install and re-run this workflow"
             exit 1
           fi
+
+          # Install-tested on every distro: now make it visible.
+          gh release edit "$tag" --draft=false
           echo "install test passed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run_id}"
+          echo "published: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${tag}"
