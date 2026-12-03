@@ -3,6 +3,7 @@ use std::process::ExitCode;
 use tdm::config::Config;
 use tdm::power;
 use tdm::session::{self, discover_sessions};
+use tdm::twofa;
 use tdm::users::discover_users;
 
 /// Print a line, ignoring a closed pipe.
@@ -262,6 +263,7 @@ fn print_help() {
     out!("    config           Show the effective greeter configuration");
     out!("    check            Check sessions, greeter config and greetd setup");
     out!("    migrate          Point greetd at the crash supervisor (needs sudo)");
+    out!("    2fa <action>     Authenticator-app second factor: enable | disable | status [user]");
     out!("    power <action>   suspend | hibernate | reboot | poweroff | firmware");
     out!("    doctor           Print a bug-report bundle (settings, logs, verdicts)");
     out!("    version          Print version information");
@@ -328,6 +330,7 @@ fn run() -> Result<(), String> {
                 }
             }
         }
+        "2fa" | "two-factor" => twofa_command()?,
         "power" => {
             let name = env::args().nth(2).unwrap_or_default();
             let action = power::Action::from_name(&name).ok_or_else(|| {
@@ -490,6 +493,172 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+/// `tdm 2fa`: enroll, remove or inspect the authenticator-app second factor.
+fn twofa_command() -> Result<(), String> {
+    let action = env::args().nth(2).unwrap_or_else(|| "status".to_owned());
+    let user = env::args()
+        .nth(3)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| {
+            env::var("SUDO_USER")
+                .ok()
+                .filter(|name| !name.is_empty() && name != "root")
+                .or_else(|| env::var("USER").ok().filter(|name| !name.is_empty()))
+                .unwrap_or_else(|| "root".to_owned())
+        });
+    if !tdm::users::is_valid_username(&user) {
+        return Err(format!("'{user}' is not a valid user name"));
+    }
+    let passwd = std::fs::read_to_string("/etc/passwd")
+        .map_err(|error| format!("cannot read /etc/passwd: {error}"))?;
+    let home = twofa::home_dir(&passwd, &user)
+        .ok_or_else(|| format!("no home directory for '{user}' in /etc/passwd"))?;
+    let path = twofa::secret_path(&home);
+    let wiring = match std::fs::read_to_string(twofa::PAM_SERVICE) {
+        Ok(contents) => twofa::pam_wiring(&contents),
+        Err(_) => twofa::PamWiring::NoService,
+    };
+
+    match action.as_str() {
+        "enable" => {
+            if twofa::module_path().is_none() {
+                return Err(format!(
+                    "{} is not installed, so a code could never be checked.\n\
+                     Install it first (Debian/Ubuntu: libpam-google-authenticator,\n\
+                     Fedora/RHEL: google-authenticator, or your distribution's equivalent)\n\
+                     and run this again.",
+                    twofa::MODULE
+                ));
+            }
+            if path.exists() {
+                return Err(format!(
+                    "{} already exists: run 'tdm 2fa disable {user}' first to replace the secret",
+                    path.display()
+                ));
+            }
+            let secret = twofa::base32(&twofa::random_secret()?);
+            write_secret_file(&path, &secret, &user)?;
+            out!("Second factor enrolled for {user}.");
+            out!("secret file: {}", path.display());
+            out!();
+            out!("Add it to your authenticator app (Google Authenticator, Aegis, 1Password, ...):");
+            out!();
+            out!("    {}", twofa::otpauth_url(twofa::ISSUER, &user, &secret));
+            out!();
+            out!("or type the key by hand: {secret}   (6 digits, 30 seconds)");
+            print_pam_help(wiring, &user);
+        }
+        "disable" => {
+            if !path.is_file() {
+                return Err(format!(
+                    "no second factor is enrolled for {user} ({})",
+                    path.display()
+                ));
+            }
+            std::fs::remove_file(&path)
+                .map_err(|error| format!("cannot remove {}: {error}", path.display()))?;
+            out!("Second factor removed for {user}.");
+            out!("Sign-in no longer asks for a code; the app entry can be deleted.");
+        }
+        "status" => {
+            out!(
+                "Second factor for {user}:    {}",
+                if path.is_file() {
+                    format!("enrolled ({})", path.display())
+                } else {
+                    "not enrolled ('tdm 2fa enable')".to_owned()
+                }
+            );
+            out!(
+                "PAM module:                {}",
+                match twofa::module_path() {
+                    Some(found) => found.display().to_string(),
+                    None => format!("{} not installed", twofa::MODULE),
+                }
+            );
+            out!(
+                "Asked at the login screen: {}",
+                match wiring {
+                    twofa::PamWiring::AfterPassword => "yes, after the password".to_owned(),
+                    twofa::PamWiring::BeforePassword =>
+                        "yes, but before the password - move it below @include common-auth"
+                            .to_owned(),
+                    twofa::PamWiring::NoPasswordLine =>
+                        "yes, but nothing in the stack asks for a password".to_owned(),
+                    twofa::PamWiring::Missing =>
+                        "no - 'tdm 2fa enable' prints the PAM line to add".to_owned(),
+                    twofa::PamWiring::NoService =>
+                        format!("no {} file on this system", twofa::PAM_SERVICE),
+                }
+            );
+        }
+        other => {
+            return Err(format!(
+                "unknown 2fa action '{other}': try enable, disable or status"
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// Write the secret where the PAM module reads it, readable by its owner only.
+fn write_secret_file(path: &std::path::Path, secret: &str, user: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(path, twofa::file_contents(secret))
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("cannot restrict {}: {error}", path.display()))?;
+    // Under sudo the file is root's; the module wants it to belong to the
+    // account, and only that account may read it.
+    if let Ok(sudo_user) = env::var("SUDO_USER") {
+        if sudo_user == user && sudo_user != "root" {
+            let owned = std::process::Command::new("chown")
+                .arg(format!("{user}:"))
+                .arg(path)
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if !owned {
+                eprintln!(
+                    "warning: {} is owned by root; run 'sudo chown {user}: {}'",
+                    path.display(),
+                    path.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Say what still has to change in the PAM stack, if anything.
+fn print_pam_help(wiring: twofa::PamWiring, user: &str) {
+    out!();
+    if wiring == twofa::PamWiring::AfterPassword {
+        out!("The login screen already asks for a code after the password; nothing else to do.");
+    } else {
+        if wiring == twofa::PamWiring::BeforePassword {
+            out!(
+                "warning: {} currently sits above the password prompt.",
+                twofa::MODULE
+            );
+            out!("Move it below the '@include common-auth' line, or the password field's");
+            out!("contents would be answered to the code prompt.");
+            out!();
+        }
+        out!(
+            "The login screen does not ask for a code yet. Add this line to {}:",
+            twofa::PAM_SERVICE
+        );
+        out!();
+        out!("    {}", twofa::pam_snippet());
+        out!();
+        out!("Place it after '@include common-auth' so the password is asked first.");
+    }
+    out!();
+    out!("'nullok' lets every other account keep signing in with a password;",);
+    out!("{user} is the one who is asked for a code.");
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -505,6 +674,20 @@ mod tests {
     use super::*;
 
     const GREETD: &str = "[terminal]\nvt = 7\n\n[default_session]\ncommand = \"env GSK_RENDERER=cairo /usr/bin/tdm-session\"\nuser = \"_greetd\"\n";
+
+    #[test]
+    fn the_secret_file_is_private_and_readable_by_the_module() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("tdm-2fa-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(tdm::twofa::SECRET_FILE);
+        write_secret_file(&path, "ABCD2345", "tom").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the secret must not be world-readable");
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(contents.starts_with("ABCD2345\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn reads_the_greeter_user_from_greetd_config() {

@@ -11,6 +11,7 @@
 //! * [`power`]   – suspend / restart / shut down through logind and polkit
 //! * [`style`]   – scaling the theme CSS for HiDPI screens
 //! * [`i18n`]    – optional translations of the user-visible strings
+//! * [`twofa`]   – enrolling a TOTP secret for the second factor
 
 pub mod config;
 pub mod greetd;
@@ -19,6 +20,7 @@ pub mod power;
 pub mod session;
 pub mod state;
 pub mod style;
+pub mod twofa;
 pub mod users;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
