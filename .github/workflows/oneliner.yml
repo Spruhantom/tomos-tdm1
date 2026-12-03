@@ -11,6 +11,11 @@ on:
     types: [published]
   schedule:
     - cron: "17 6 * * 1"
+permissions:
+  # GitHub only shows draft releases to tokens with push access, and
+  # release.yml dispatches this while the release is still a draft, so the
+  # job can install from it. Nothing here writes to the repository.
+  contents: write
 jobs:
   oneliner:
     runs-on: ubuntu-24.04
