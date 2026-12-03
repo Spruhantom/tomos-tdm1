@@ -77,6 +77,16 @@ jobs:
           fi
 
           # Install-tested on every distro: now make it visible.
-          gh release edit "$tag" --draft=false
+          # Publishing a freshly created release makes it "Latest" by date
+          # alone, so re-running an old tag would drag Latest backwards from
+          # the newer release that should own it.
+          newest=$(gh release list --limit 100 --json tagName,isPrerelease \
+            --jq '.[] | select(.isPrerelease | not) | .tagName' | sort -V | tail -n1)
+          if [ "$tag" = "$newest" ]; then
+            gh release edit "$tag" --draft=false --latest
+          else
+            gh release edit "$tag" --draft=false --latest=false
+          fi
+          echo "newest release tag: $newest"
           echo "install test passed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run_id}"
           echo "published: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${tag}"
