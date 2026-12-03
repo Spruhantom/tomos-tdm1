@@ -88,8 +88,9 @@ pub fn discover_users() -> Vec<User> {
 
 /// What `getent passwd` prints: the local files plus every service
 /// `/etc/nsswitch.conf` lists after them. `None` when the lookup cannot be made
-/// (no `getent`, or it failed).
-fn nss_passwd() -> Option<String> {
+/// (no `getent`, or it failed). Public so `tdm 2fa` can tell a directory
+/// account from a local one.
+pub fn nss_passwd() -> Option<String> {
     let output = Command::new("getent").arg("passwd").output().ok()?;
     if !output.status.success() {
         return None;
