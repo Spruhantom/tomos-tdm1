@@ -17,20 +17,31 @@ offer.
 ```
 $ tdm check
 …
-NSS/SSSD domain:           example.test (enumerate off: type the name)
+Account domain:            example.test (enumerate off: type the name)
 ```
 
-Without a configuration file the line reads `none (local accounts only)`. SSSD
-keeps that file `0600 root:root` (`ipa-client-install` does), so a plain
-`tdm check` cannot read it and says so instead of pretending no domain exists:
+SSSD's file is where the domains are named, but the client need not be SSSD: a
+host whose `passwd` lookups go to `winbind` or `ldap` has a domain too, and the
+line says so without a file to read:
 
 ```
-NSS/SSSD domain:           configured, not readable by this user (run 'sudo tdm check')
+Account domain:            winbind (through nsswitch, not SSSD)
+```
+
+With neither, the line reads `none (local accounts only)`. SSSD keeps its file
+`0600 root:root` (`ipa-client-install` does), so a plain `tdm check` cannot read
+it and says so instead of pretending no domain exists:
+
+```
+Account domain:            configured, not readable by this user (run 'sudo tdm check')
 ```
 
 `sudo tdm check` then prints the domain names and whether they enumerate. If
 `getent` cannot run, TDM reads `/etc/passwd` directly, so a broken NSS setup
-still leaves the local accounts usable.
+still leaves the local accounts usable; if it takes longer than three seconds
+the lookup is given up on and the second-factor line says it timed out. That
+wait is bounded on purpose: the login screen builds its list the same way, and
+a directory that stopped answering must not keep it from drawing.
 
 ### Domain accounts in the picker
 
@@ -69,6 +80,18 @@ when its file includes those. Check what greetd actually reaches:
 ```sh
 grep pam_sss /etc/pam.d/greetd /etc/pam.d/common-* /etc/pam.d/system-auth
 ```
+
+`tdm check` answers the same question on every host where a domain is
+configured, following `@include` and `substack` into those shared files:
+
+```
+Directory sign-in:         yes, pam_sss in auth and account and session
+Home creation:             yes, pam_mkhomedir.so in session
+```
+
+`no - greetd's PAM stack has no pam_sss` means a directory sign-in fails however
+good the picker looks; `half wired` means the module runs in `auth` but not in
+`account`, which the server refuses in a way that reads like a wrong password.
 
 If nothing turns up, add the same lines `ipa-client-install` writes into the
 system files, to `/etc/pam.d/greetd` instead:
@@ -112,7 +135,8 @@ session   optional    pam_mkhomedir.so skel=/etc/skel umask=0077
 ```
 
 Use the `skel` and `umask` your other login services use (Debian's default
-`umask` is `0077`; many sites use `0022`).
+`umask` is `0077`; many sites use `0022`). `tdm check` reports the result as
+`Home creation:`.
 
 ## The second factor
 
@@ -141,9 +165,22 @@ works the same way; `tdm 2fa status` reports the code prompt only for
 local case.
 
 `tdm check` counts enrolled accounts through the same NSS lookup as the picker,
-so a directory account whose home holds the secret is listed there too. When a
-domain is configured and no local account is enrolled, its line says so instead
-of claiming nothing is enrolled:
+so a directory account whose home holds the secret is listed there too, marked
+with where it comes from:
+
+```
+Second factor:             2 account(s): tom, alice (directory)
+```
+
+Other accounts' homes are readable only by their owner, so a plain `tdm check`
+cannot look inside them and says so instead of reporting a firm zero:
+
+```
+Second factor:             none visible to this user; 6 home(s) not readable by this user (run 'sudo tdm check')
+```
+
+When a domain is configured and nothing local is enrolled, the line points at
+the server rather than inviting a local enrollment:
 
 ```
 Second factor:             none local; directory accounts use their server token
@@ -154,7 +191,7 @@ Second factor:             none local; directory accounts use their server token
 ```sh
 getent passwd alice            # must print the account, not nothing
 tdm list-users                 # what the picker will offer
-tdm check                      # the NSS/SSSD domain line
+tdm check                      # the domain, pam_sss and second-factor lines
 sssctl domain-status example.test   # is SSSD talking to the server?
 journalctl -u sssd -b          # what the domain said
 ```

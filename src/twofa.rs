@@ -10,6 +10,8 @@
 //! telling the user whether the PAM stack is actually wired up.
 
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 /// Per-user secret file, as written by `google-authenticator`.
 pub const SECRET_FILE: &str = ".google_authenticator";
@@ -190,6 +192,33 @@ pub fn directory_status(user: &str) -> String {
     )
 }
 
+/// One account whose second factor is enrolled on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enrolled {
+    pub name: String,
+    /// Only the directory knows this account, not `/etc/passwd`.
+    pub directory: bool,
+}
+
+/// What a look through the accounts found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scan {
+    /// Accounts whose home on this machine holds a secret file.
+    pub enrolled: Vec<Enrolled>,
+    /// Home directories that exist but that this user may not read: a secret
+    /// may be in there, so "not enrolled" would be a guess.
+    pub unreadable: Vec<String>,
+    /// The scan ran out of time, so its answer is partial.
+    pub cut_short: bool,
+}
+
+/// How long the scan may take before it reports what it has.
+///
+/// Every account costs a `stat` in its home, and a home on a mount nobody
+/// answers would otherwise hold `tdm check` — and the login screen, which goes
+/// through the same lookup — forever.
+pub const SCAN_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Accounts that already have a secret file in their home directory.
 ///
 /// The accounts come from NSS (`getent passwd` output, `nss`), with the local
@@ -197,30 +226,63 @@ pub fn directory_status(user: &str) -> String {
 /// picker's list is built from, so an account the directory provides is not
 /// invisible here. Directory accounts count too: with `pam_mkhomedir` their
 /// home is on this disk, and the `pam_google_authenticator` line in the PAM
-/// stack asks for a code from any account that has the file.
-///
-/// Other accounts' homes are only readable as root, so the greeter-user view
-/// of this list is naturally limited to what it can see.
-pub fn enrolled_accounts(nss: Option<&str>, local: &str) -> Vec<String> {
+/// stack asks for a code from any account that has the file. Each one is
+/// marked with where it comes from, so `tdm check` can say which accounts a
+/// local `tdm 2fa disable` can reach.
+pub fn scan(nss: Option<&str>, local: &str) -> Scan {
+    scan_within(nss, local, SCAN_TIMEOUT)
+}
+
+/// The same with an explicit deadline.
+pub fn scan_within(nss: Option<&str>, local: &str, limit: Duration) -> Scan {
     let sources = match nss {
         Some(text) if !text.trim().is_empty() => text,
         _ => local,
     };
-    let mut names: Vec<String> = sources
+    let local_names: Vec<String> = local
         .lines()
-        .filter_map(|line| {
+        .filter_map(|line| line.split(':').next().map(str::to_owned))
+        .collect();
+    let found = Arc::new(Mutex::new(Scan::default()));
+    let store = Arc::clone(&found);
+    let sources = sources.to_owned();
+    let (finished, done) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut seen: Vec<String> = Vec::new();
+        for line in sources.lines() {
             let fields: Vec<&str> = line.split(':').collect();
             // An empty home field would otherwise make the path relative to
             // the current directory, which is not an account's home.
             if fields.len() < 6 || fields[0].is_empty() || fields[5].is_empty() {
-                return None;
+                continue;
             }
+            let name = fields[0];
+            if seen.iter().any(|known| known == name) {
+                continue;
+            }
+            seen.push(name.to_owned());
             let home = Path::new(fields[5]);
-            secret_path(home).is_file().then(|| fields[0].to_owned())
-        })
-        .collect();
-    names.dedup();
-    names
+            let mut found = store.lock().unwrap();
+            if secret_path(home).is_file() {
+                found.enrolled.push(Enrolled {
+                    name: name.to_owned(),
+                    directory: !local_names.iter().any(|local| local == name),
+                });
+            } else if matches!(
+                std::fs::read_dir(home),
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+            ) {
+                found.unreadable.push(name.to_owned());
+            }
+        }
+        let _ = finished.send(());
+    });
+    // A thread that runs past the deadline keeps going, but its answer is
+    // already forfeited: it holds no file handles the caller needs.
+    let cut_short = done.recv_timeout(limit).is_err();
+    let mut scan = found.lock().unwrap().clone();
+    scan.cut_short = cut_short;
+    scan
 }
 
 /// How `/etc/pam.d/greetd` handles the second factor.
@@ -341,7 +403,21 @@ mod tests {
             alice.display(),
             bob.display()
         );
-        assert_eq!(enrolled_accounts(None, &passwd), vec!["alice".to_owned()]);
+        let scan = scan(None, &passwd);
+        assert_eq!(
+            scan.enrolled,
+            [Enrolled {
+                name: "alice".to_owned(),
+                directory: false
+            }]
+        );
+        // bob's home is readable and holds no secret; root's is 0700, so a
+        // scan run as anyone else reports it as unreadable rather than empty.
+        assert!(!scan
+            .unreadable
+            .iter()
+            .any(|name| name == "alice" || name == "bob"));
+        assert!(!scan.cut_short);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -360,13 +436,38 @@ mod tests {
             alice.display()
         );
         assert_eq!(
-            enrolled_accounts(Some(&nss), local),
-            vec!["alice".to_owned()]
+            scan(Some(&nss), local).enrolled,
+            [Enrolled {
+                name: "alice".to_owned(),
+                directory: true
+            }]
         );
         // With NSS unavailable the local file is the fallback, so the same
         // machine reports only what it can see.
-        assert!(enrolled_accounts(None, local).is_empty());
-        assert!(enrolled_accounts(Some("  \n"), local).is_empty());
+        assert!(scan(None, local).enrolled.is_empty());
+        assert!(scan(Some("  \n"), local).enrolled.is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_home_this_user_cannot_read_is_reported_not_called_empty() {
+        // Homes are 0700, so a scan that runs as anyone but its owner cannot
+        // look inside: "nothing enrolled" would be a guess there.
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("tdm-locked-{}", std::process::id()));
+        let locked = root.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        let passwd = format!("bob:x:1001:1001::{}:/bin/sh\n", locked.display());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let can_look_inside = std::fs::read_dir(&locked).is_ok();
+        let found = scan(None, &passwd);
+        // Running as root (the CI containers do) there is nothing hidden.
+        if !can_look_inside {
+            assert_eq!(found.unreadable, ["bob".to_owned()]);
+            assert!(found.enrolled.is_empty());
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(scan(None, "").enrolled.is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

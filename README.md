@@ -116,7 +116,7 @@ date_format = %A %e %B
 
 **[Two-factor sign-in](docs/TWO-FACTOR.md)** adds a code from an authenticator app after the password: PAM asks for it, the login screen shows a code field, and `tdm 2fa` enrolls and checks each account.
 
-**[IPA / LDAP clients](docs/DIRECTORY-ACCOUNTS.md)** covers domain accounts: listing them in the picker (SSSD enumeration is off by default), the `pam_sss` line greetd's PAM stack needs, `pam_mkhomedir` for first-login home directories, and the `tdm check` line that says whether an SSSD domain is configured.
+**[IPA / LDAP clients](docs/DIRECTORY-ACCOUNTS.md)** covers domain accounts: listing them in the picker (SSSD enumeration is off by default), the `pam_sss` line greetd's PAM stack needs, `pam_mkhomedir` for first-login home directories, and the `tdm check` lines that say whether a domain is configured, whether greetd's stack reaches `pam_sss`, and whether a first sign-in gets a home.
 
 ## Command line
 
@@ -124,7 +124,7 @@ date_format = %A %e %B
 tdm list-sessions     # desktops the greeter will offer
 tdm list-users        # accounts in the user picker
 tdm config            # settings exactly as TDM reads them
-tdm check             # sessions, greetd setup, theme, keyboard, output, domain, reader
+tdm check             # sessions, greetd setup, theme, keyboard, output, domain, pam_sss, reader
 tdm doctor            # settings, config, verdicts and both crash logs in one file
 tdm power suspend     # also: hibernate, reboot, poweroff, firmware (through polkit)
 tdm migrate           # point greetd at the crash supervisor (needs sudo)
@@ -176,7 +176,7 @@ Then run `TDM_SOURCE_DIR=$PWD bash install.sh --from-source` to install your bui
 
 Every push runs [GitHub Actions](.github/workflows/ci.yml):
 
-- **Build and unit tests** on Ubuntu 24.04: 100 tests covering settings, users, remembered state, session parsing, full greetd conversations against a mock socket, the theme CSS, the `--check` pre-flight, safe mode, the power commands, the polkit verdict mapping, the greetd-config migration and the translation catalogue. Then the greeter is started on a virtual screen with a custom theme and CSS, and must still be running 8 seconds later; `--check` must accept a working setup and reject a missing stylesheet; and the crash supervisor must restart a failing greeter and switch it to safe mode.
+- **Build and unit tests** on Ubuntu 24.04: 113 tests covering settings, users, remembered state, session parsing, full greetd conversations against a mock socket, the theme CSS, the `--check` pre-flight, safe mode, the power commands, the polkit verdict mapping, the greetd-config migration and the translation catalogue. Then the greeter is started on a virtual screen with a custom theme and CSS, and must still be running 8 seconds later; `--check` must accept a working setup and reject a missing stylesheet; and the crash supervisor must restart a failing greeter and switch it to safe mode.
 - **The screen's behaviour on a virtual screen** (`scripts/ui-test.sh`): with `blank_after = 5` a screenshot of the virtual screen must go black and come back after a key press; when a sign-in's desktop never starts, the “taking unusually long” notice must appear after 45 seconds; with a polkit rule that denies logind, all three power buttons must be insensitive and carry the polkit action in their tooltip; with one that allows it, they must be enabled, freeze the moment a sign-in starts and come back once that sign-in fails. A refused sign-in must also show its reason on the screen, because a greyed-out button cannot show a tooltip. With `stuck_retry = true` the stuck sign-in must end with the greeter exiting, so greetd can start a fresh login screen. The label text and each button's state come from `TDM_TRACE_UI=1`, so the wording, the tooltips and the timing are checked rather than approximated.
 - **The supervisor's own fallbacks**: `tdm-session` must pass `keyboard_layout` through as `XKB_DEFAULT_LAYOUT`/`XKB_DEFAULT_VARIANT`, pass `output` to cage as `-m`, start Orca inside the greeter's session bus when accessibility is on, and try `xinit` after cage has failed too many times — all with fake `cage`, `xinit` and `orca` binaries.
 - **External command contract** (`scripts/check-commands.sh --strict`): the `systemctl` verbs, `pkcheck`, `loginctl`, `cage` and `startx` the greeter relies on must exist in the image, so a change like loginctl losing its power verbs fails CI instead of a user's power button.

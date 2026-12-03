@@ -1,10 +1,11 @@
 use std::env;
 use std::process::ExitCode;
 use tdm::config::Config;
+use tdm::pam_stack;
 use tdm::power;
 use tdm::session::{self, discover_sessions};
 use tdm::twofa;
-use tdm::users::{discover_users, Sssd};
+use tdm::users::{discover_users, Directory, Lookup};
 
 /// Print a line, ignoring a closed pipe.
 ///
@@ -424,47 +425,34 @@ fn run() -> Result<(), String> {
             );
             // Where the names in the picker come from: a directory only lists
             // its accounts when it is told to, so say which case this is.
-            let sssd = Sssd::state();
-            out!(
-                "NSS/SSSD domain:           {}",
-                match &sssd {
-                    Sssd::NotConfigured => "none (local accounts only)".to_owned(),
-                    Sssd::NotReadable => {
-                        "configured, not readable by this user (run 'sudo tdm check')".to_owned()
-                    }
-                    Sssd::Domains(domains) => domains
-                        .iter()
-                        .map(|domain| {
-                            if domain.enumerate {
-                                format!("{} (enumerate on)", domain.name)
-                            } else {
-                                format!("{} (enumerate off: type the name)", domain.name)
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                }
-            );
+            let domain = Directory::state();
+            out!("Account domain:            {}", domain.describe());
+            if domain.configured() {
+                // Directory sign-in is PAM's business, and the two ways it
+                // breaks are invisible from the picker and from greetd: a
+                // stack that never asks the directory, and a first sign-in
+                // with nowhere to put a home directory.
+                let stack = pam_stack::greetd_entries();
+                out!(
+                    "Directory sign-in:         {}",
+                    pam_stack::directory_sign_in(&stack)
+                );
+                out!(
+                    "Home creation:             {}",
+                    pam_stack::home_creation(&stack)
+                );
+            }
             // PAM asks for the code, so the greeter cannot show this state:
             // what matters is whether the module and the stack agree.
             // Accounts come from NSS, so a directory account is looked at
             // like any other; and their second factor is the server's, which
             // "nothing enrolled" would wrongly invite the admin to fix here.
             let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-            let enrolled = twofa::enrolled_accounts(tdm::users::nss_passwd().as_deref(), &passwd);
+            let nss = tdm::users::nss_lookup();
+            let scan = twofa::scan(nss.text(), &passwd);
             out!(
                 "Second factor:             {}",
-                match (enrolled.is_empty(), &sssd) {
-                    (false, _) => {
-                        format!("{} account(s): {}", enrolled.len(), enrolled.join(", "))
-                    }
-                    (true, Sssd::NotConfigured) => {
-                        "no account enrolled ('tdm 2fa enable')".to_owned()
-                    }
-                    (true, _) => {
-                        "none local; directory accounts use their server token".to_owned()
-                    }
-                }
+                second_factor_text(&scan, &domain, matches!(nss, Lookup::TimedOut))
             );
             out!(
                 "Second-factor module:      {}",
@@ -707,6 +695,51 @@ fn write_secret_file(path: &std::path::Path, secret: &str, user: &str) -> Result
         }
     }
     Ok(())
+}
+
+/// The `Second factor:` line of `tdm check`.
+///
+/// Each account is named with where it comes from, because that decides what
+/// can be done about it here; and a scan that could not look inside a home, or
+/// that ran out of time, says so instead of reporting a firm zero.
+fn second_factor_text(scan: &twofa::Scan, domain: &Directory, lookup_timed_out: bool) -> String {
+    let mut text = match (scan.enrolled.is_empty(), domain.configured()) {
+        (false, _) => {
+            let names: Vec<String> = scan
+                .enrolled
+                .iter()
+                .map(|account| {
+                    if account.directory {
+                        format!("{} (directory)", account.name)
+                    } else {
+                        account.name.clone()
+                    }
+                })
+                .collect();
+            format!("{} account(s): {}", names.len(), names.join(", "))
+        }
+        (true, true) if scan.unreadable.is_empty() => {
+            "none local; directory accounts use their server token".to_owned()
+        }
+        (true, true) => "none visible; directory accounts use their server token".to_owned(),
+        (true, false) if scan.unreadable.is_empty() => {
+            "no account enrolled ('tdm 2fa enable')".to_owned()
+        }
+        (true, false) => "none visible to this user".to_owned(),
+    };
+    if !scan.unreadable.is_empty() {
+        text.push_str(&format!(
+            "; {} home(s) not readable by this user (run 'sudo tdm check')",
+            scan.unreadable.len()
+        ));
+    }
+    if scan.cut_short {
+        text.push_str("; some home directories did not answer");
+    }
+    if lookup_timed_out {
+        text.push_str("; the account lookup timed out");
+    }
+    text
 }
 
 /// One line for the second factor's state, shared by `2fa status` and `check`.

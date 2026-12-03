@@ -6,6 +6,7 @@
 //! * [`config`]  – `/etc/tdm/greeter.conf` parsing
 //! * [`session`] – Wayland / X11 desktop-entry discovery
 //! * [`users`]   – human account discovery through NSS, and SSSD domains
+//! * [`pam_stack`] – what a PAM service reaches, includes followed
 //! * [`state`]   – remembered last user and session
 //! * [`greetd`]  – the greetd JSON IPC protocol and login conversation
 //! * [`power`]   – suspend / restart / shut down through logind and polkit
@@ -16,6 +17,7 @@
 pub mod config;
 pub mod greetd;
 pub mod i18n;
+pub mod pam_stack;
 pub mod power;
 pub mod session;
 pub mod state;
