@@ -558,8 +558,28 @@ fn twofa_command() -> Result<(), String> {
     }
     let passwd = std::fs::read_to_string("/etc/passwd")
         .map_err(|error| format!("cannot read /etc/passwd: {error}"))?;
-    let home = twofa::home_dir(&passwd, &user)
-        .ok_or_else(|| format!("no home directory for '{user}' in /etc/passwd"))?;
+    let home = match twofa::locate(&user, &passwd, tdm::users::nss_passwd().as_deref()) {
+        twofa::Account::Local { home } => home,
+        twofa::Account::LocalWithoutHome => {
+            return Err(format!("no home directory for '{user}' in /etc/passwd"))
+        }
+        twofa::Account::Directory => {
+            return Err(format!(
+                "'{user}' is a directory account (SSSD/LDAP), not a local one, so there is\n\
+                 nothing to enroll here: its home directory and its second factor belong to\n\
+                 the server. With FreeIPA, add a token there instead:\n\
+                 \n\
+                 ipa otptoken-add --owner={user} --type=totp --qrcode\n\
+                 \n\
+                 pam_sss then asks for the code at sign-in. See docs/DIRECTORY-ACCOUNTS.md."
+            ))
+        }
+        twofa::Account::Unknown => {
+            return Err(format!(
+                "no account named '{user}': it is not in /etc/passwd and NSS does not know it"
+            ))
+        }
+    };
     let path = twofa::secret_path(&home);
     let wiring = match std::fs::read_to_string(twofa::PAM_SERVICE) {
         Ok(contents) => twofa::pam_wiring(&contents),

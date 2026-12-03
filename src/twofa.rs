@@ -143,6 +143,43 @@ pub fn uid_of(passwd: &str, user: &str) -> Option<u32> {
     })
 }
 
+/// Where an account comes from, as far as this machine can tell.
+///
+/// `tdm 2fa enable` writes into the account's home directory, which works only
+/// for accounts in `/etc/passwd`; a directory account's home and second factor
+/// are the server's business.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Account {
+    /// In `/etc/passwd`, with the home directory TDM would write into.
+    Local { home: PathBuf },
+    /// In `/etc/passwd`, but without a home directory.
+    LocalWithoutHome,
+    /// Only the directory knows it: SSSD/FreeIPA, LDAP or winbind.
+    Directory,
+    /// Neither `/etc/passwd` nor NSS has it.
+    Unknown,
+}
+
+/// Which of those `user` is, given `/etc/passwd` and the NSS view.
+pub fn locate(user: &str, local: &str, nss: Option<&str>) -> Account {
+    fn listed(text: &str, user: &str) -> bool {
+        text.lines().any(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            fields.len() >= 6 && fields[0] == user
+        })
+    }
+    if listed(local, user) {
+        return match home_dir(local, user) {
+            Some(home) => Account::Local { home },
+            None => Account::LocalWithoutHome,
+        };
+    }
+    if matches!(nss, Some(text) if listed(text, user)) {
+        return Account::Directory;
+    }
+    Account::Unknown
+}
+
 /// Accounts that already have a secret file in their home directory.
 ///
 /// Other accounts' homes are only readable as root, so the greeter-user view
@@ -281,6 +318,50 @@ mod tests {
         );
         assert_eq!(enrolled_accounts(&passwd), vec!["alice".to_owned()]);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    const LOCAL: &str = "root:x:0:0:root:/root:/bin/sh\ntom:x:1000:1000:Tom:/home/tom:/bin/sh\n";
+    const ALICE_NSS: &str =
+        "alice:x:1234567890:1234567890:Alice:/home/example.test/alice:/bin/sh\n";
+
+    #[test]
+    fn a_local_account_keeps_its_home_from_passwd() {
+        assert_eq!(
+            locate("tom", LOCAL, None),
+            Account::Local {
+                home: PathBuf::from("/home/tom")
+            }
+        );
+        // Being listed by NSS as well (the normal case) changes nothing.
+        let nss = format!("{LOCAL}{ALICE_NSS}");
+        assert_eq!(
+            locate("tom", LOCAL, Some(&nss)),
+            Account::Local {
+                home: PathBuf::from("/home/tom")
+            }
+        );
+    }
+
+    #[test]
+    fn a_directory_account_is_named_as_one() {
+        // What an IPA client sees: `getent passwd` knows alice, the local file
+        // does not, and her home is not on this disk.
+        let nss = format!("{LOCAL}{ALICE_NSS}");
+        assert_eq!(locate("alice", LOCAL, Some(&nss)), Account::Directory);
+    }
+
+    #[test]
+    fn an_account_nobody_knows_is_unknown() {
+        assert_eq!(locate("carol", LOCAL, Some(LOCAL)), Account::Unknown);
+        // No NSS at all: a name that is not in the local file is not a local
+        // account, and must not be mistaken for one.
+        assert_eq!(locate("alice", LOCAL, None), Account::Unknown);
+    }
+
+    #[test]
+    fn a_local_account_without_a_home_is_not_a_directory_account() {
+        let local = "svc:x:1002:1002:::/bin/sh\n";
+        assert_eq!(locate("svc", local, Some(local)), Account::LocalWithoutHome);
     }
 
     #[test]

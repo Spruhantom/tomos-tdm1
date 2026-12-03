@@ -117,9 +117,17 @@ Use the `skel` and `umask` your other login services use (Debian's default
 ## The second factor
 
 `tdm 2fa enable` writes a secret into the account's own home directory, so it
-is for local accounts. Directory accounts get their second factor from the
-server — an IPA OTP token, for example, which `pam_sss` asks for during the
-sign-in. The login screen shows a field for whatever PAM asks, so that prompt
+is for local accounts. Given a directory account it says so and stops, naming
+where the token belongs instead of failing on a home directory that is not on
+this machine:
+
+```
+$ tdm 2fa enable alice
+'alice' is a directory account (SSSD/LDAP), not a local one, ...
+```
+
+Directory accounts get their second factor from the server — an IPA OTP token,
+for example, which `pam_sss` asks for during the sign-in. The login screen shows a field for whatever PAM asks, so that prompt
 works the same way; `tdm 2fa status` reports the code prompt only for
 `pam_google_authenticator`. See [Two-factor sign-in](TWO-FACTOR.md) for the
 local case.
