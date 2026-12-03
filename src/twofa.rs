@@ -192,20 +192,35 @@ pub fn directory_status(user: &str) -> String {
 
 /// Accounts that already have a secret file in their home directory.
 ///
+/// The accounts come from NSS (`getent passwd` output, `nss`), with the local
+/// file as the fallback when the lookup cannot be made — the same view the
+/// picker's list is built from, so an account the directory provides is not
+/// invisible here. Directory accounts count too: with `pam_mkhomedir` their
+/// home is on this disk, and the `pam_google_authenticator` line in the PAM
+/// stack asks for a code from any account that has the file.
+///
 /// Other accounts' homes are only readable as root, so the greeter-user view
 /// of this list is naturally limited to what it can see.
-pub fn enrolled_accounts(passwd: &str) -> Vec<String> {
-    passwd
+pub fn enrolled_accounts(nss: Option<&str>, local: &str) -> Vec<String> {
+    let sources = match nss {
+        Some(text) if !text.trim().is_empty() => text,
+        _ => local,
+    };
+    let mut names: Vec<String> = sources
         .lines()
         .filter_map(|line| {
-            let name = line.split(':').next()?;
-            if name.is_empty() {
+            let fields: Vec<&str> = line.split(':').collect();
+            // An empty home field would otherwise make the path relative to
+            // the current directory, which is not an account's home.
+            if fields.len() < 6 || fields[0].is_empty() || fields[5].is_empty() {
                 return None;
             }
-            let home = home_dir(passwd, name)?;
-            secret_path(&home).is_file().then(|| name.to_owned())
+            let home = Path::new(fields[5]);
+            secret_path(home).is_file().then(|| fields[0].to_owned())
         })
-        .collect()
+        .collect();
+    names.dedup();
+    names
 }
 
 /// How `/etc/pam.d/greetd` handles the second factor.
@@ -322,11 +337,36 @@ mod tests {
         std::fs::create_dir_all(&bob).unwrap();
         std::fs::write(secret_path(&alice), file_contents("ABCD2345")).unwrap();
         let passwd = format!(
-            "root:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000::{}:/bin/sh\nbob:x:1001:1001::{}:/bin/sh\n",
+            "root:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000::{}:/bin/sh\nbob:x:1001:1001::{}:/bin/sh\nsvc:x:1002:1002:::/bin/sh\n",
             alice.display(),
             bob.display()
         );
-        assert_eq!(enrolled_accounts(&passwd), vec!["alice".to_owned()]);
+        assert_eq!(enrolled_accounts(None, &passwd), vec!["alice".to_owned()]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_account_only_nss_knows_is_checked_for_a_secret() {
+        // A directory account whose home this machine has made (pam_mkhomedir)
+        // and whose secret file is there: it must not be missing from the
+        // list just because /etc/passwd does not mention it.
+        let root = std::env::temp_dir().join(format!("tdm-nss-{}", std::process::id()));
+        let alice = root.join("alice");
+        std::fs::create_dir_all(&alice).unwrap();
+        std::fs::write(secret_path(&alice), file_contents("ABCD2345")).unwrap();
+        let local = "root:x:0:0:root:/root:/bin/sh\n";
+        let nss = format!(
+            "{local}alice:x:1234567890:1234567890:Alice:{}:/bin/sh\n",
+            alice.display()
+        );
+        assert_eq!(
+            enrolled_accounts(Some(&nss), local),
+            vec!["alice".to_owned()]
+        );
+        // With NSS unavailable the local file is the fallback, so the same
+        // machine reports only what it can see.
+        assert!(enrolled_accounts(None, local).is_empty());
+        assert!(enrolled_accounts(Some("  \n"), local).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

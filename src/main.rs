@@ -424,9 +424,10 @@ fn run() -> Result<(), String> {
             );
             // Where the names in the picker come from: a directory only lists
             // its accounts when it is told to, so say which case this is.
+            let sssd = Sssd::state();
             out!(
                 "NSS/SSSD domain:           {}",
-                match Sssd::state() {
+                match &sssd {
                     Sssd::NotConfigured => "none (local accounts only)".to_owned(),
                     Sssd::NotReadable => {
                         "configured, not readable by this user (run 'sudo tdm check')".to_owned()
@@ -446,14 +447,23 @@ fn run() -> Result<(), String> {
             );
             // PAM asks for the code, so the greeter cannot show this state:
             // what matters is whether the module and the stack agree.
+            // Accounts come from NSS, so a directory account is looked at
+            // like any other; and their second factor is the server's, which
+            // "nothing enrolled" would wrongly invite the admin to fix here.
             let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-            let enrolled = twofa::enrolled_accounts(&passwd);
+            let enrolled = twofa::enrolled_accounts(tdm::users::nss_passwd().as_deref(), &passwd);
             out!(
                 "Second factor:             {}",
-                if enrolled.is_empty() {
-                    "no account enrolled ('tdm 2fa enable')".to_owned()
-                } else {
-                    format!("{} account(s): {}", enrolled.len(), enrolled.join(", "))
+                match (enrolled.is_empty(), &sssd) {
+                    (false, _) => {
+                        format!("{} account(s): {}", enrolled.len(), enrolled.join(", "))
+                    }
+                    (true, Sssd::NotConfigured) => {
+                        "no account enrolled ('tdm 2fa enable')".to_owned()
+                    }
+                    (true, _) => {
+                        "none local; directory accounts use their server token".to_owned()
+                    }
                 }
             );
             out!(
