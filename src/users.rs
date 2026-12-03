@@ -5,7 +5,9 @@
 //! the same way the rest of the system sees it.
 
 use std::fs;
-use std::process::Command;
+use std::io::Read as _;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct User {
@@ -86,18 +88,96 @@ pub fn discover_users() -> Vec<User> {
     from_sources(nss.as_deref(), &local)
 }
 
-/// What `getent passwd` prints: the local files plus every service
-/// `/etc/nsswitch.conf` lists after them. `None` when the lookup cannot be made
-/// (no `getent`, or it failed). Public so `tdm 2fa` can tell a directory
-/// account from a local one.
-pub fn nss_passwd() -> Option<String> {
-    let output = Command::new("getent").arg("passwd").output().ok()?;
-    if !output.status.success() {
-        return None;
+/// How long an NSS lookup may take before TDM stops waiting for it.
+///
+/// The login screen asks for the account list before it can draw, and `getent`
+/// talks to the directory: a server that stopped answering must not hold the
+/// screen for as long as NSS is willing to retry. A directory that is up
+/// answers in a fraction of a second.
+pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What an NSS lookup gave back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup {
+    /// The accounts, in `getent passwd` syntax.
+    Print(String),
+    /// No answer: no `getent`, a non-zero exit, or nothing printed.
+    NoAnswer,
+    /// It was still running at the deadline and was stopped. Worth keeping
+    /// apart from `NoAnswer`: a directory that stopped answering is a
+    /// different problem from a host without one.
+    TimedOut,
+}
+
+impl Lookup {
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Lookup::Print(text) => Some(text),
+            _ => None,
+        }
     }
-    String::from_utf8(output.stdout)
-        .ok()
-        .filter(|text| !text.trim().is_empty())
+}
+
+/// What `getent passwd` prints: the local files plus every service
+/// `/etc/nsswitch.conf` lists after them. Public so `tdm 2fa` can tell a
+/// directory account from a local one.
+pub fn nss_passwd() -> Option<String> {
+    nss_lookup().text().map(str::to_owned)
+}
+
+/// The same lookup, keeping the reason there is no list.
+pub fn nss_lookup() -> Lookup {
+    run_with_timeout("getent", &["passwd"], LOOKUP_TIMEOUT)
+}
+
+/// Run a command and give up on it after `limit`, killing it.
+fn run_with_timeout(program: &str, args: &[&str], limit: Duration) -> Lookup {
+    let mut child = match Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return Lookup::NoAnswer,
+    };
+    // Drain the output from a thread: a pipe that fills up would stop the
+    // child from ever exiting on a host with thousands of accounts.
+    let Some(mut pipe) = child.stdout.take() else {
+        return Lookup::NoAnswer;
+    };
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        pipe.read_to_string(&mut text).ok().map(|_| text)
+    });
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let text = reader.join().ok().flatten();
+                return match text {
+                    Some(text) if status.success() && !text.trim().is_empty() => {
+                        Lookup::Print(text)
+                    }
+                    _ => Lookup::NoAnswer,
+                };
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            // Out of time, or the child cannot be asked about: stop it. The
+            // reader thread ends when the pipe closes.
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Lookup::TimedOut;
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Lookup::NoAnswer;
+            }
+        }
+    }
 }
 
 /// The NSS view when there is one, `/etc/passwd` otherwise — a host whose NSS
@@ -137,6 +217,111 @@ impl Sssd {
     /// The state of `/etc/sssd/sssd.conf` on this machine.
     pub fn state() -> Self {
         Sssd::from_read(fs::read_to_string(SSSD_CONF))
+    }
+}
+
+/// Where nsswitch sends account lookups.
+pub const NSSWITCH: &str = "/etc/nsswitch.conf";
+
+/// The services `/etc/nsswitch.conf` sends `passwd` lookups to.
+///
+/// `files` and the `systemd` user database are left out: they are parts of this
+/// machine, not a directory, and their accounts have their homes here. What is
+/// left — `sss`, `winbind`, `ldap` (which nslcd installs) — is a domain, and
+/// that is the question the `Account domain:` line answers.
+pub fn directory_modules(conf: &str) -> Vec<String> {
+    let mut modules: Vec<String> = Vec::new();
+    for line in conf.lines() {
+        let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("passwd") {
+            continue;
+        }
+        for field in value.split_whitespace() {
+            // `sss [SUCCESS=return]`: the bracket is a status action, not a module.
+            let module = field.split('[').next().unwrap_or("").trim();
+            if matches!(module, "sss" | "winbind" | "ldap")
+                && !modules.iter().any(|seen| seen == module)
+            {
+                modules.push(module.to_owned());
+            }
+        }
+    }
+    modules
+}
+
+/// Where accounts beyond `/etc/passwd` come from, as far as this process can
+/// tell: SSSD's configuration file, or nsswitch naming another client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Directory {
+    /// Nothing configured: local accounts only.
+    None,
+    /// SSSD is configured; how much of it can be read is in [`Sssd`].
+    Sssd(Sssd),
+    /// No SSSD file, but nsswitch hands `passwd` to `winbind` or `ldap`.
+    Modules(Vec<String>),
+}
+
+impl Directory {
+    /// What this machine has, reading both files once.
+    pub fn state() -> Self {
+        Directory::from_sources(fs::read_to_string(SSSD_CONF), fs::read_to_string(NSSWITCH))
+    }
+
+    /// The same from both reads, so the decision can be tested.
+    pub fn from_sources(sssd: std::io::Result<String>, nsswitch: std::io::Result<String>) -> Self {
+        let sssd = Sssd::from_read(sssd);
+        // An SSSD file that is there wins: it is the one that names domains.
+        if sssd != Sssd::NotConfigured {
+            return Directory::Sssd(sssd);
+        }
+        let modules = nsswitch
+            .map(|conf| directory_modules(&conf))
+            .unwrap_or_default();
+        if modules.is_empty() {
+            Directory::None
+        } else {
+            Directory::Modules(modules)
+        }
+    }
+
+    /// Whether some domain, and not only the local files, can provide accounts.
+    pub fn configured(&self) -> bool {
+        !matches!(self, Directory::None)
+    }
+
+    /// The `Account domain:` line of `tdm check`.
+    pub fn describe(&self) -> String {
+        match self {
+            Directory::None | Directory::Sssd(Sssd::NotConfigured) => {
+                "none (local accounts only)".to_owned()
+            }
+            Directory::Modules(modules) => {
+                format!("{} (through nsswitch, not SSSD)", modules.join(", "))
+            }
+            Directory::Sssd(Sssd::NotReadable) => {
+                "configured, not readable by this user (run 'sudo tdm check')".to_owned()
+            }
+            Directory::Sssd(Sssd::Domains(domains)) if domains.is_empty() => {
+                "configured, but no [domain/] section".to_owned()
+            }
+            Directory::Sssd(Sssd::Domains(domains)) => domains
+                .iter()
+                .map(|domain| {
+                    if domain.enumerate {
+                        format!("{} (enumerate on)", domain.name)
+                    } else {
+                        format!("{} (enumerate off: type the name)", domain.name)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
     }
 }
 
@@ -300,6 +485,93 @@ mod tests {
                 enumerate: true
             }])
         );
+    }
+
+    #[test]
+    fn a_lookup_that_answers_is_read() {
+        assert_eq!(
+            run_with_timeout(
+                "printf",
+                &["alice:x:1000:1000::/home/alice:/bin/sh"],
+                Duration::from_secs(5)
+            ),
+            Lookup::Print("alice:x:1000:1000::/home/alice:/bin/sh".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_lookup_that_hangs_is_given_up_on() {
+        // What an unreachable directory does to `getent`: it waits. The login
+        // screen cannot, so the wait is cut short.
+        let start = Instant::now();
+        assert_eq!(
+            run_with_timeout("sleep", &["30"], Duration::from_millis(200)),
+            Lookup::TimedOut
+        );
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_failed_lookup_is_no_answer() {
+        assert_eq!(
+            run_with_timeout("false", &[], Duration::from_secs(5)),
+            Lookup::NoAnswer
+        );
+        // Empty output is no answer too: `getent` printing nothing means NSS
+        // knows nothing, and the local file has to be used instead.
+        assert_eq!(
+            run_with_timeout("true", &[], Duration::from_secs(5)),
+            Lookup::NoAnswer
+        );
+        assert_eq!(
+            run_with_timeout("no-such-program-tdm", &[], Duration::from_secs(5)),
+            Lookup::NoAnswer
+        );
+    }
+
+    #[test]
+    fn nsswitch_names_the_directory_modules() {
+        let conf = "passwd:         files sss\n\
+            # passwd: files winbind\n\
+            group:          files ldap\n\
+            passwd:         compat winbind [SUCCESS=return]\n";
+        assert_eq!(
+            directory_modules(conf),
+            ["sss".to_owned(), "winbind".to_owned()]
+        );
+        // This machine's own databases are not a directory.
+        assert!(directory_modules("passwd: files systemd\n").is_empty());
+        assert!(directory_modules("").is_empty());
+    }
+
+    #[test]
+    fn a_winbind_host_has_a_domain_without_sssd() {
+        let state = Directory::from_sources(
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            Ok("passwd: files winbind\n".to_owned()),
+        );
+        assert_eq!(state, Directory::Modules(vec!["winbind".to_owned()]));
+        assert!(state.configured());
+        assert_eq!(state.describe(), "winbind (through nsswitch, not SSSD)");
+    }
+
+    #[test]
+    fn sssd_wins_over_nsswitch_and_a_local_host_has_neither() {
+        let sssd = Directory::from_sources(
+            Ok("[domain/example.test]\n".to_owned()),
+            Ok("passwd: files sss\n".to_owned()),
+        );
+        assert_eq!(
+            sssd.describe(),
+            "example.test (enumerate off: type the name)"
+        );
+        let local = Directory::from_sources(
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            Ok("passwd: files\n".to_owned()),
+        );
+        assert_eq!(local, Directory::None);
+        assert!(!local.configured());
+        assert_eq!(local.describe(), "none (local accounts only)");
     }
 
     #[test]
