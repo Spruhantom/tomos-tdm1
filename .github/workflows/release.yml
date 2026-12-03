@@ -46,5 +46,29 @@ jobs:
           # workflows, so `on: release` in oneliner.yml never fires for it.
           # workflow_dispatch is exempt from that rule: ask for the install
           # test explicitly, on the default branch whose install.sh it uses.
+          previous=$(gh run list --workflow=oneliner.yml --event=workflow_dispatch \
+            --limit 1 --json databaseId --jq '.[0].databaseId // ""')
           gh workflow run oneliner.yml
-          echo "install test: https://github.com/${GITHUB_REPOSITORY}/actions/workflows/oneliner.yml"
+
+          # Find the run we just asked for, without mistaking the weekly
+          # schedule or the previous release's run for it.
+          run_id=""
+          for _ in $(seq 1 30); do
+            run_id=$(gh run list --workflow=oneliner.yml --event=workflow_dispatch \
+              --limit 1 --json databaseId --jq '.[0].databaseId // ""')
+            if [ -n "$run_id" ] && [ "$run_id" != "$previous" ]; then break; fi
+            run_id=""
+            sleep 10
+          done
+          if [ -z "$run_id" ]; then
+            echo "::error::dispatched oneliner.yml but no run appeared within five minutes"
+            exit 1
+          fi
+
+          # A distro where the install breaks must not leave this run green.
+          if ! gh run watch "$run_id" --exit-status --interval 30; then
+            gh run view "$run_id" --json jobs --jq '.jobs[] | "\(.conclusion)\t\(.name)"'
+            echo "::error::install test failed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run_id}"
+            exit 1
+          fi
+          echo "install test passed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run_id}"
