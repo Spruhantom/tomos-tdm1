@@ -558,7 +558,16 @@ fn twofa_command() -> Result<(), String> {
     }
     let passwd = std::fs::read_to_string("/etc/passwd")
         .map_err(|error| format!("cannot read /etc/passwd: {error}"))?;
-    let home = match twofa::locate(&user, &passwd, tdm::users::nss_passwd().as_deref()) {
+    let account = twofa::locate(&user, &passwd, tdm::users::nss_passwd().as_deref());
+    // A directory account has no local file to look at: its token is on the
+    // server, which is a fact to report rather than something to refuse.
+    if action == "status" {
+        if let twofa::Account::Directory = account {
+            out!("{}", twofa::directory_status(&user));
+            return Ok(());
+        }
+    }
+    let home = match account {
         twofa::Account::Local { home } => home,
         twofa::Account::LocalWithoutHome => {
             return Err(format!("no home directory for '{user}' in /etc/passwd"))
