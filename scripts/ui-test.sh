@@ -241,6 +241,44 @@ g=
 mock=
 sleep 1
 
+echo "=== a PAM code prompt gets its own field ==="
+# pam_google_authenticator asks for the password and then for a code. The
+# password typed on the screen must answer the first prompt, and the code must
+# be typed into the extra field the greeter shows for it.
+python3 scripts/fake-greetd.py "$work/otp.sock" otp >> "$work/mock.log" 2>&1 &
+mock=$!
+for _ in $(seq 1 50); do [ -S "$work/otp.sock" ] && break; sleep 0.1; done
+TDM_CONFIG=$work/conf TDM_STATE=$work/state TDM_TRACE_UI=1 GREETD_SOCK=$work/otp.sock \
+  "$greeter" > "$work/otp.log" 2>&1 &
+g=$!
+sleep 2
+win=$(win_now)
+xdotool windowfocus "$win"
+xdotool type --delay 30 'secret'
+xdotool key Return
+wait_for 'status: Verification code:' "$work/otp.log" 20 || { cat "$work/otp.log" "$work/mock.log"; echo "the code prompt never reached the screen"; exit 1; }
+echo "  the typed password answered the password prompt, and the screen asks for a code"
+# The field takes the keyboard a frame or two after it appears; a person would
+# not type faster than that either.
+sleep 1
+xdotool type --delay 30 '000000'
+xdotool key Return
+wait_for 'Invalid verification code' "$work/otp.log" 20 || { cat "$work/otp.log" "$work/mock.log"; echo "a wrong code was not refused"; exit 1; }
+echo "  a wrong code is refused, with the reason on screen"
+# The second attempt asks for the password again, then the code from the app.
+xdotool type --delay 30 'secret'
+xdotool key Return
+wait_for 'status: Verification code:' "$work/otp.log" 20 || { cat "$work/otp.log" "$work/mock.log"; echo "the code prompt did not come back"; exit 1; }
+sleep 1
+xdotool type --delay 30 '123456'
+xdotool key Return
+wait_for 'status: Starting your desktop' "$work/otp.log" 20 || { cat "$work/otp.log" "$work/mock.log"; echo "the right code did not sign in"; exit 1; }
+echo "  the right code signs in"
+kill "$g" "$mock" 2>/dev/null || true
+g=
+mock=
+sleep 1
+
 echo "=== stuck_retry returns to the login screen instead of a dead end ==="
 printf 'stuck_retry = true\n' >> "$work/conf"
 python3 scripts/fake-greetd.py "$work/retry.sock" hang >> "$work/mock.log" 2>&1 &

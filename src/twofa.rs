@@ -132,6 +132,17 @@ pub fn file_contents(secret: &str) -> String {
     format!("{secret}\n\" RATE_LIMIT 3 30\n\" WINDOW_SIZE 3\n\" DISALLOW_REUSE\n\" TOTP_AUTH\n")
 }
 
+/// Numeric uid for `user`, from `/etc/passwd`-formatted text.
+pub fn uid_of(passwd: &str, user: &str) -> Option<u32> {
+    passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() < 4 || fields[0] != user {
+            return None;
+        }
+        fields[2].parse().ok()
+    })
+}
+
 /// Accounts that already have a secret file in their home directory.
 ///
 /// Other accounts' homes are only readable as root, so the greeter-user view
@@ -242,6 +253,18 @@ mod tests {
         // steps, so 17 would mean four minutes either side.
         assert!(contents.contains("\" WINDOW_SIZE 3"));
         assert!(!contents.contains("WINDOW_SIZE 17"));
+    }
+
+    #[test]
+    fn the_owner_of_an_account_is_its_uid() {
+        let passwd = "root:x:0:0:root:/root:/bin/sh\ntom:x:1000:1000::/home/tom:/bin/sh\n";
+        assert_eq!(uid_of(passwd, "tom"), Some(1000));
+        assert_eq!(uid_of(passwd, "root"), Some(0));
+        assert_eq!(uid_of(passwd, "nobody-here"), None);
+        assert_eq!(
+            uid_of("broken:x:not-a-number:0::/:/bin/sh\n", "broken"),
+            None
+        );
     }
 
     #[test]
