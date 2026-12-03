@@ -110,8 +110,13 @@ The file TDM writes uses the module's defaults plus two protections:
 
 - `DISALLOW_REUSE` — a code cannot be used twice;
 - `RATE_LIMIT 3 30` — at most three attempts per 30 seconds, which makes
-  guessing a six-digit code impractical;
-- `WINDOW_SIZE 17` — about one step either side, for clock drift.
+  guessing a six-digit code impractical. Past that the module stops asking
+  for a code altogether until the window clears, so a burst of attempts ends
+  in a plain authentication failure;
+- `WINDOW_SIZE 3` — the module counts steps, not seconds: three means the code
+  for the current step plus one either side, i.e. 90 seconds of clock drift.
+  (`google-authenticator` writes `WINDOW_SIZE 17` for its own five-second
+  ticks; the PAM module would read that as four minutes either side.)
 
 The secret is a bearer credential: whoever reads `~/.google_authenticator` can
 generate codes. Keep it 0600 and owned by the account (TDM does both).

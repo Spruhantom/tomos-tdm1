@@ -123,8 +123,31 @@ fn percent_encode(value: &str) -> String {
 }
 
 /// The file `pam_google_authenticator` reads: the secret, then its options.
+///
+/// `WINDOW_SIZE` counts steps, not seconds: 3 is the module's own default and
+/// accepts the current code plus one step either side (90 seconds with a 30
+/// second step). 17 — the number `google-authenticator` writes for its own
+/// five-second ticks — makes the PAM module accept codes four minutes old.
 pub fn file_contents(secret: &str) -> String {
-    format!("{secret}\n\" RATE_LIMIT 3 30\n\" WINDOW_SIZE 17\n\" DISALLOW_REUSE\n\" TOTP_AUTH\n")
+    format!("{secret}\n\" RATE_LIMIT 3 30\n\" WINDOW_SIZE 3\n\" DISALLOW_REUSE\n\" TOTP_AUTH\n")
+}
+
+/// Accounts that already have a secret file in their home directory.
+///
+/// Other accounts' homes are only readable as root, so the greeter-user view
+/// of this list is naturally limited to what it can see.
+pub fn enrolled_accounts(passwd: &str) -> Vec<String> {
+    passwd
+        .lines()
+        .filter_map(|line| {
+            let name = line.split(':').next()?;
+            if name.is_empty() {
+                return None;
+            }
+            let home = home_dir(passwd, name)?;
+            secret_path(&home).is_file().then(|| name.to_owned())
+        })
+        .collect()
 }
 
 /// How `/etc/pam.d/greetd` handles the second factor.
@@ -215,6 +238,26 @@ mod tests {
         assert!(contents.contains("\" TOTP_AUTH"));
         assert!(contents.contains("\" DISALLOW_REUSE"));
         assert!(contents.contains("\" RATE_LIMIT 3 30"));
+        // A wide window here would accept stale codes: the module counts it in
+        // steps, so 17 would mean four minutes either side.
+        assert!(contents.contains("\" WINDOW_SIZE 3"));
+        assert!(!contents.contains("WINDOW_SIZE 17"));
+    }
+
+    #[test]
+    fn only_accounts_with_a_secret_file_are_enrolled() {
+        let root = std::env::temp_dir().join(format!("tdm-enrolled-{}", std::process::id()));
+        let (alice, bob) = (root.join("alice"), root.join("bob"));
+        std::fs::create_dir_all(&alice).unwrap();
+        std::fs::create_dir_all(&bob).unwrap();
+        std::fs::write(secret_path(&alice), file_contents("ABCD2345")).unwrap();
+        let passwd = format!(
+            "root:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000::{}:/bin/sh\nbob:x:1001:1001::{}:/bin/sh\n",
+            alice.display(),
+            bob.display()
+        );
+        assert_eq!(enrolled_accounts(&passwd), vec!["alice".to_owned()]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
