@@ -32,7 +32,10 @@ while [ $# -gt 0 ]; do
     --from-source) FROM_SOURCE=1 ;;
     --keep-greetd-config) KEEP_GREETD=1 ;;
     --uninstall) ACTION=uninstall ;;
-    -h|--help) sed -n '2,15p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//' || true
+    # Print the whole comment block at the top, however many lines it grows to:
+    # a hard-coded range silently cut the last lines off when a flag was added.
+    -h|--help) sed -n '2,/^[^#]/p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null \
+                 | sed -e '/^[^#]/d' -e 's/^# \{0,1\}//' || true
                echo "See https://github.com/$REPO"; exit 0 ;;
     *) echo "unknown option: $1 (try --help)" >&2; exit 2 ;;
   esac

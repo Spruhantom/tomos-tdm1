@@ -53,37 +53,32 @@ fi
 # the login screen.
 CONFIG=${TDM_CONFIG:-/etc/tdm/greeter.conf}
 
+# The settings the kiosk itself has to honour are read here but applied per
+# attempt: in safe mode the greeter ignores greeter.conf, and so must the
+# kiosk, or a monitor name cage cannot find would keep the login screen from
+# starting in the one mode that is meant to recover from a bad setting.
+
 # `keyboard_layout = us:intl` — the layout the password is typed in, and the
 # one the desktop then starts with (the greeter passes the same variables on).
 # A login screen cannot switch the compositor's keymap while it runs, so this
 # is set once for the session rather than from a button.
-keyboard_layout=""
+conf_keyboard=""
 if [ -r "$CONFIG" ]; then
-  keyboard_layout=$(sed -n 's/^[[:space:]]*keyboard_layout[[:space:]]*=[[:space:]]*\([A-Za-z0-9,_:-]*\).*/\1/p' "$CONFIG" | tail -1)
-fi
-if [ -n "$keyboard_layout" ]; then
-  case "$keyboard_layout" in
-    *:*) XKB_DEFAULT_LAYOUT=${keyboard_layout%%:*}
-         XKB_DEFAULT_VARIANT=${keyboard_layout#*:} ;;
-    *)   XKB_DEFAULT_LAYOUT=$keyboard_layout
-         XKB_DEFAULT_VARIANT="" ;;
-  esac
-  export XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT
-  log "keyboard layout $keyboard_layout"
+  conf_keyboard=$(sed -n 's/^[[:space:]]*keyboard_layout[[:space:]]*=[[:space:]]*\([A-Za-z0-9,_:-]*\).*/\1/p' "$CONFIG" | tail -1)
+  [ -n "$conf_keyboard" ] && log "keyboard layout $conf_keyboard"
 fi
 
 # `output = HDMI-A-1` (or last/first) chooses which screen shows the login
 # screen; cage's default is the last output it finds.
-OUTPUT=""
+conf_output=""
 if [ -r "$CONFIG" ]; then
-  OUTPUT=$(sed -n 's/^[[:space:]]*output[[:space:]]*=[[:space:]]*\([A-Za-z0-9._-]*\).*/\1/p' "$CONFIG" | tail -1)
-  [ -n "$OUTPUT" ] && log "login screen on output $OUTPUT"
+  conf_output=$(sed -n 's/^[[:space:]]*output[[:space:]]*=[[:space:]]*\([A-Za-z0-9._-]*\).*/\1/p' "$CONFIG" | tail -1)
+  [ -n "$conf_output" ] && log "login screen on output $conf_output"
 fi
 
-accessibility=0
+conf_accessibility=0
 if [ -r "$CONFIG" ] && grep -qiE '^[[:space:]]*accessibility[[:space:]]*=[[:space:]]*(1|true|yes|on)' "$CONFIG" 2>/dev/null; then
-  accessibility=1
-  log "accessibility is on: starting the login screen inside a session bus"
+  conf_accessibility=1
 fi
 
 run_cage() {
@@ -123,6 +118,30 @@ run_x11() {
 fails=0
 stage=0   # 0 normal, 1 safe mode, 2 safe mode with a long pause
 while :; do
+  keyboard_layout=$conf_keyboard
+  OUTPUT=$conf_output
+  accessibility=$conf_accessibility
+  # Safe mode ignores greeter.conf in the greeter; the kiosk must do the same.
+  if [ "$stage" -ge 1 ]; then
+    keyboard_layout=""
+    OUTPUT=""
+    accessibility=0
+  fi
+  if [ -n "$keyboard_layout" ]; then
+    case "$keyboard_layout" in
+      *:*) XKB_DEFAULT_LAYOUT=${keyboard_layout%%:*}
+           XKB_DEFAULT_VARIANT=${keyboard_layout#*:} ;;
+      *)   XKB_DEFAULT_LAYOUT=$keyboard_layout
+           XKB_DEFAULT_VARIANT="" ;;
+    esac
+    export XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT
+  else
+    # A layout from the previous attempt must not outlive a safe-mode restart.
+    unset XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT
+  fi
+  [ "$accessibility" = 1 ] &&
+    log "accessibility is on: starting the login screen inside a session bus"
+
   extra=""
   [ "$stage" -ge 1 ] && extra="--safe-mode"
 

@@ -90,10 +90,16 @@ fn power_rule_status(rules: &str, user: Option<&str>) -> String {
 }
 
 /// The screen reader the supervisor starts when `accessibility = true`.
-fn screen_reader() -> Option<&'static str> {
+///
+/// It looks in `PATH` as well as the usual places, because `tdm-session`
+/// starts Orca with `command -v orca`: reporting "none installed" here while
+/// the supervisor does start one would be a lie.
+fn screen_reader() -> Option<String> {
     ["/usr/bin/orca", "/usr/local/bin/orca"]
         .into_iter()
         .find(|path| std::path::Path::new(path).is_file())
+        .map(str::to_owned)
+        .or_else(|| command_path("orca"))
 }
 
 /// The first line of a file, e.g. `/proc/version`.
@@ -175,7 +181,7 @@ fn doctor_report() -> String {
     let _ = writeln!(
         report,
         "screen reader: {}",
-        screen_reader().unwrap_or("none installed")
+        screen_reader().as_deref().unwrap_or("none installed")
     );
     for action in [power::Action::Suspend, power::Action::Reboot, power::Action::PowerOff] {
         let _ = writeln!(

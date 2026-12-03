@@ -148,7 +148,9 @@ mostly); where it cannot, the answer is an error, not a silent reboot.
 If `cage` keeps failing (a driver regression, a GPU that cannot start the
 compositor), `tdm-session` tries the login screen under X11 with `xinit` before
 giving up, after the safe-mode stage has failed too. The screen looks the same;
-the difference is only in the log. It is a last resort, not a setting.
+the difference is only in the log, and the keyboard layout comes from the X
+server's own configuration (`xorg.conf`) rather than from `keyboard_layout`.
+It is a last resort, not a setting.
 
 ### Upgrades and your greetd config
 

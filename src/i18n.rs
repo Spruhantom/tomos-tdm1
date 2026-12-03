@@ -18,9 +18,16 @@ static CATALOG: OnceLock<HashMap<String, String>> = OnceLock::new();
 /// The language to look for: `TDM_LANG` first (so it can be forced), then the
 /// usual locale variables. `de_DE.UTF-8` and `de_DE@euro` both mean `de_DE`.
 pub fn language() -> String {
-    ["TDM_LANG", "LC_ALL", "LC_MESSAGES", "LANG"]
-        .iter()
-        .filter_map(|name| std::env::var(name).ok())
+    language_from(
+        ["TDM_LANG", "LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .filter_map(|name| std::env::var(name).ok()),
+    )
+}
+
+/// The first non-blank locale value, cut at `.` and `@`.
+fn language_from(mut values: impl Iterator<Item = String>) -> String {
+    values
         .find(|value| !value.trim().is_empty())
         .map(|value| {
             value
@@ -72,9 +79,14 @@ fn catalog() -> &'static HashMap<String, String> {
     })
 }
 
+/// Translate an English string with `catalog`, falling back to the English.
+fn translate<'a>(catalog: &'a HashMap<String, String>, english: &'a str) -> &'a str {
+    catalog.get(english).map(String::as_str).unwrap_or(english)
+}
+
 /// Translate an English string, falling back to the English itself.
 pub fn t(english: &'static str) -> &'static str {
-    catalog().get(english).map(String::as_str).unwrap_or(english)
+    translate(catalog(), english)
 }
 
 #[cfg(test)]
@@ -93,16 +105,22 @@ mod tests {
 
     #[test]
     fn turns_locales_into_a_language_name() {
-        unsafe { std::env::set_var("TDM_LANG", "de_DE.UTF-8") };
-        assert_eq!(language(), "de_DE");
-        unsafe { std::env::set_var("TDM_LANG", "sr_RS@latin") };
-        assert_eq!(language(), "sr_RS");
-        unsafe { std::env::remove_var("TDM_LANG") };
+        // Tested without touching the environment: the tests run in parallel
+        // threads, where set_var races with any other lookup.
+        let from = |values: &[&str]| language_from(values.iter().map(|v| (*v).to_owned()));
+        assert_eq!(from(&["de_DE.UTF-8"]), "de_DE");
+        assert_eq!(from(&["sr_RS@latin"]), "sr_RS");
+        assert_eq!(from(&["", "  ", "ru_RU.UTF-8"]), "ru_RU", "blanks are skipped");
+        assert_eq!(from(&[]), "");
     }
 
     #[test]
-    fn a_missing_catalogue_falls_back_to_english() {
-        // No catalogue is loaded in the test binary, so every string is itself.
-        assert_eq!(t("SIGN IN"), "SIGN IN");
+    fn a_missing_or_partial_catalogue_falls_back_to_english() {
+        let mut catalog = HashMap::new();
+        assert_eq!(translate(&catalog, "SIGN IN"), "SIGN IN");
+        assert_eq!(translate(&catalog, "PRESS ANY KEY"), "PRESS ANY KEY");
+        catalog.insert("SIGN IN".to_owned(), "Anmelden".to_owned());
+        assert_eq!(translate(&catalog, "SIGN IN"), "Anmelden");
+        assert_eq!(translate(&catalog, "PRESS ANY KEY"), "PRESS ANY KEY");
     }
 }
