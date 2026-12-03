@@ -346,7 +346,7 @@ button.tdm-signin { background-image: linear-gradient(90deg, #0f7a00, #39ff14); 
 | `button.tdm-power` | Suspend / Restart / Shut down |
 | `.tdm-status`, `.tdm-status.error`, `.tdm-status.busy` | message under the button |
 | `.tdm-caps` | Caps Lock warning |
-| `.tdm-footer` | `TDM 0.1.1 · TOMOS DISPLAY MANAGER` |
+| `.tdm-footer` | `TDM 0.2.0 · TOMOS DISPLAY MANAGER` |
 | `popover` | open drop-down menus |
 
 To see the CSS a theme uses as a starting point, run:
