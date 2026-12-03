@@ -422,6 +422,31 @@ fn run() -> Result<(), String> {
                     config.output.clone()
                 }
             );
+            // PAM asks for the code, so the greeter cannot show this state:
+            // what matters is whether the module and the stack agree.
+            let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+            let enrolled = twofa::enrolled_accounts(&passwd);
+            out!(
+                "Second factor:             {}",
+                if enrolled.is_empty() {
+                    "no account enrolled ('tdm 2fa enable')".to_owned()
+                } else {
+                    format!("{} account(s): {}", enrolled.len(), enrolled.join(", "))
+                }
+            );
+            out!(
+                "Second-factor module:      {}",
+                match twofa::module_path() {
+                    Some(found) => found.display().to_string(),
+                    None => format!("{} not installed", twofa::MODULE),
+                }
+            );
+            out!(
+                "Code prompt at log-in:     {}",
+                wiring_text(twofa::pam_wiring(
+                    &std::fs::read_to_string(twofa::PAM_SERVICE).unwrap_or_default()
+                ))
+            );
             out!(
                 "Screen reader:             {}",
                 match screen_reader() {
@@ -576,21 +601,7 @@ fn twofa_command() -> Result<(), String> {
                     None => format!("{} not installed", twofa::MODULE),
                 }
             );
-            out!(
-                "Asked at the login screen: {}",
-                match wiring {
-                    twofa::PamWiring::AfterPassword => "yes, after the password".to_owned(),
-                    twofa::PamWiring::BeforePassword =>
-                        "yes, but before the password - move it below @include common-auth"
-                            .to_owned(),
-                    twofa::PamWiring::NoPasswordLine =>
-                        "yes, but nothing in the stack asks for a password".to_owned(),
-                    twofa::PamWiring::Missing =>
-                        "no - 'tdm 2fa enable' prints the PAM line to add".to_owned(),
-                    twofa::PamWiring::NoService =>
-                        format!("no {} file on this system", twofa::PAM_SERVICE),
-                }
-            );
+            out!("Asked at the login screen: {}", wiring_text(wiring));
         }
         other => {
             return Err(format!(
@@ -628,6 +639,21 @@ fn write_secret_file(path: &std::path::Path, secret: &str, user: &str) -> Result
         }
     }
     Ok(())
+}
+
+/// One line for the second factor's state, shared by `2fa status` and `check`.
+fn wiring_text(wiring: twofa::PamWiring) -> String {
+    match wiring {
+        twofa::PamWiring::AfterPassword => "yes, after the password".to_owned(),
+        twofa::PamWiring::BeforePassword => {
+            "yes, but before the password - move it below @include common-auth".to_owned()
+        }
+        twofa::PamWiring::NoPasswordLine => {
+            "yes, but nothing in the stack asks for a password".to_owned()
+        }
+        twofa::PamWiring::Missing => "no - see 'tdm 2fa enable'".to_owned(),
+        twofa::PamWiring::NoService => format!("no {} file on this system", twofa::PAM_SERVICE),
+    }
 }
 
 /// Say what still has to change in the PAM stack, if anything.
