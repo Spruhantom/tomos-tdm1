@@ -4,7 +4,7 @@ use tdm::config::Config;
 use tdm::power;
 use tdm::session::{self, discover_sessions};
 use tdm::twofa;
-use tdm::users::discover_users;
+use tdm::users::{discover_users, Sssd};
 
 /// Print a line, ignoring a closed pipe.
 ///
@@ -424,13 +424,14 @@ fn run() -> Result<(), String> {
             );
             // Where the names in the picker come from: a directory only lists
             // its accounts when it is told to, so say which case this is.
-            let domains = tdm::users::sssd_domains();
             out!(
                 "NSS/SSSD domain:           {}",
-                if domains.is_empty() {
-                    "none (local accounts only)".to_owned()
-                } else {
-                    domains
+                match Sssd::state() {
+                    Sssd::NotConfigured => "none (local accounts only)".to_owned(),
+                    Sssd::NotReadable => {
+                        "configured, not readable by this user (run 'sudo tdm check')".to_owned()
+                    }
+                    Sssd::Domains(domains) => domains
                         .iter()
                         .map(|domain| {
                             if domain.enumerate {
@@ -440,7 +441,7 @@ fn run() -> Result<(), String> {
                             }
                         })
                         .collect::<Vec<_>>()
-                        .join(", ")
+                        .join(", "),
                 }
             );
             // PAM asks for the code, so the greeter cannot show this state:

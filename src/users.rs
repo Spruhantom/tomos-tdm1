@@ -108,11 +108,35 @@ pub fn from_sources(nss: Option<&str>, local: &str) -> Vec<User> {
     }
 }
 
-/// The domains `/etc/sssd/sssd.conf` declares.
-pub fn sssd_domains() -> Vec<Domain> {
-    fs::read_to_string(SSSD_CONF)
-        .map(|conf| parse_sssd_domains(&conf))
-        .unwrap_or_default()
+/// What this process can learn about the SSSD domains on the machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sssd {
+    /// No configuration file: local accounts only.
+    NotConfigured,
+    /// The file is there but root-only — as on an IPA client, where
+    /// `ipa-client-install` writes it 0600 root:root. Saying "no domain" here
+    /// would be wrong; only `sudo tdm check` can list the domains.
+    NotReadable,
+    /// The domains the file declares.
+    Domains(Vec<Domain>),
+}
+
+impl Sssd {
+    /// Turn the attempt to read `/etc/sssd/sssd.conf` into a state.
+    pub fn from_read(result: std::io::Result<String>) -> Self {
+        match result {
+            Ok(conf) => Sssd::Domains(parse_sssd_domains(&conf)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Sssd::NotConfigured,
+            // Permission denied is the normal IPA client case; anything else is
+            // still "there, but this run cannot say what is in it".
+            Err(_) => Sssd::NotReadable,
+        }
+    }
+
+    /// The state of `/etc/sssd/sssd.conf` on this machine.
+    pub fn state() -> Self {
+        Sssd::from_read(fs::read_to_string(SSSD_CONF))
+    }
 }
 
 /// Parse the `[domain/NAME]` sections of an SSSD configuration.
@@ -242,8 +266,39 @@ mod tests {
 
     #[test]
     fn a_host_without_sssd_has_no_domains() {
+        assert_eq!(
+            Sssd::from_read(Err(std::io::Error::from(std::io::ErrorKind::NotFound))),
+            Sssd::NotConfigured
+        );
         assert!(parse_sssd_domains("").is_empty());
         assert!(parse_sssd_domains("[sssd]\nservices = nss\n").is_empty());
+    }
+
+    #[test]
+    fn a_root_only_sssd_conf_is_not_reported_as_no_domain() {
+        // An IPA client: the file is 0600 root:root, so a plain `tdm check`
+        // cannot read it and must not claim SSSD is absent.
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Other,
+        ] {
+            assert_eq!(
+                Sssd::from_read(Err(std::io::Error::from(kind))),
+                Sssd::NotReadable
+            );
+        }
+    }
+
+    #[test]
+    fn a_readable_sssd_conf_gives_its_domains() {
+        let conf = "[domain/example.test]\nenumerate = true\n";
+        assert_eq!(
+            Sssd::from_read(Ok(conf.to_owned())),
+            Sssd::Domains(vec![Domain {
+                name: "example.test".to_owned(),
+                enumerate: true
+            }])
+        );
     }
 
     #[test]

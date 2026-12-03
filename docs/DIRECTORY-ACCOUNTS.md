@@ -20,7 +20,15 @@ $ tdm check
 NSS/SSSD domain:           example.test (enumerate off: type the name)
 ```
 
-With no `/etc/sssd/sssd.conf` the line reads `none (local accounts only)`. If
+Without a configuration file the line reads `none (local accounts only)`. SSSD
+keeps that file `0600 root:root` (`ipa-client-install` does), so a plain
+`tdm check` cannot read it and says so instead of pretending no domain exists:
+
+```
+NSS/SSSD domain:           configured, not readable by this user (run 'sudo tdm check')
+```
+
+`sudo tdm check` then prints the domain names and whether they enumerate. If
 `getent` cannot run, TDM reads `/etc/passwd` directly, so a broken NSS setup
 still leaves the local accounts usable.
 
