@@ -40,7 +40,10 @@ impl Session {
             "XDG_SESSION_CLASS=user".to_owned(),
         ];
         if !self.desktop_names.is_empty() {
-            env.push(format!("XDG_CURRENT_DESKTOP={}", self.desktop_names.join(":")));
+            env.push(format!(
+                "XDG_CURRENT_DESKTOP={}",
+                self.desktop_names.join(":")
+            ));
         }
         env
     }
@@ -339,7 +342,12 @@ pub fn discover_sessions(extra: &[PathBuf]) -> (Vec<Session>, Vec<String>) {
 
     dedupe(&mut sessions);
     // Tom OS sessions first, then alphabetical.
-    sessions.sort_by_key(|s| (!s.desktop_names.iter().any(|n| n == "TomOS"), s.name.to_lowercase()));
+    sessions.sort_by_key(|s| {
+        (
+            !s.desktop_names.iter().any(|n| n == "TomOS"),
+            s.name.to_lowercase(),
+        )
+    });
     (sessions, warnings)
 }
 
@@ -433,7 +441,9 @@ mod tests {
     fn exports_desktop_environment() {
         let path = Path::new("/usr/share/wayland-sessions/tomos.desktop");
         let input = "[Desktop Entry]\nName=Tom OS (Hyprland)\nExec=/usr/bin/tomos-session\nDesktopNames=Hyprland;TomOS\n";
-        let s = parse_desktop_contents(input, path, SessionKind::Wayland).unwrap().unwrap();
+        let s = parse_desktop_contents(input, path, SessionKind::Wayland)
+            .unwrap()
+            .unwrap();
         assert_eq!(s.desktop_id, "tomos");
         assert_eq!(
             s.environment(),
@@ -450,7 +460,10 @@ mod tests {
     #[test]
     fn wraps_x11_sessions_in_startx() {
         let command = vec!["i3".to_owned()];
-        assert_eq!(x11_launch(&command, false), ["startx", "/usr/bin/env", "i3"]);
+        assert_eq!(
+            x11_launch(&command, false),
+            ["startx", "/usr/bin/env", "i3"]
+        );
         // Inside a session bus the desktop gets one; polkit, portals and
         // systemctl --user need it, and startx alone bypasses Xsession.
         assert_eq!(
@@ -463,7 +476,9 @@ mod tests {
     fn x11_sessions_are_offered_even_without_a_session_bus() {
         let path = Path::new("/usr/share/xsessions/i3.desktop");
         let input = "[Desktop Entry]\nName=i3\nExec=i3\n";
-        let s = parse_desktop_contents(input, path, SessionKind::X11).unwrap().unwrap();
+        let s = parse_desktop_contents(input, path, SessionKind::X11)
+            .unwrap()
+            .unwrap();
         let cmd = s.launch_command();
         assert!(cmd.contains(&"startx".to_owned()), "{cmd:?}");
         assert_eq!(cmd.last().map(String::as_str), Some("i3"));
@@ -481,8 +496,14 @@ mod tests {
             desktop_names: vec![],
         };
         let list = vec![mk("Tom OS", "tomos"), mk("Hyprland", "hyprland")];
-        assert_eq!(preferred_index(&list, Some("Hyprland"), Some("tomos"), None), 1);
-        assert_eq!(preferred_index(&list, Some("gone"), Some("hyprland"), None), 1);
+        assert_eq!(
+            preferred_index(&list, Some("Hyprland"), Some("tomos"), None),
+            1
+        );
+        assert_eq!(
+            preferred_index(&list, Some("gone"), Some("hyprland"), None),
+            1
+        );
         assert_eq!(preferred_index(&list, None, None, None), 0);
     }
 
@@ -518,7 +539,10 @@ mod tests {
                 (PathBuf::from("/a/xsessions"), SessionKind::X11),
                 (PathBuf::from("/b/wayland-sessions"), SessionKind::Wayland),
                 (PathBuf::from("/b/xsessions"), SessionKind::X11),
-                (PathBuf::from("/opt/share/wayland-sessions"), SessionKind::Wayland),
+                (
+                    PathBuf::from("/opt/share/wayland-sessions"),
+                    SessionKind::Wayland
+                ),
                 (PathBuf::from("/opt/share/xsessions"), SessionKind::X11),
             ]
         );
@@ -528,11 +552,20 @@ mod tests {
     fn falls_back_to_the_standard_data_directories() {
         assert_eq!(
             data_dirs_from(None),
-            [PathBuf::from("/usr/local/share"), PathBuf::from("/usr/share")]
+            [
+                PathBuf::from("/usr/local/share"),
+                PathBuf::from("/usr/share")
+            ]
         );
-        let standard = vec![PathBuf::from("/usr/local/share"), PathBuf::from("/usr/share")];
+        let standard = vec![
+            PathBuf::from("/usr/local/share"),
+            PathBuf::from("/usr/share"),
+        ];
         assert_eq!(data_dirs_from(Some("")), standard);
-        assert_eq!(data_dirs_from(Some(":/usr/share::")), [PathBuf::from("/usr/share")]);
+        assert_eq!(
+            data_dirs_from(Some(":/usr/share::")),
+            [PathBuf::from("/usr/share")]
+        );
         assert_eq!(data_dirs_from(Some("/opt/share:/usr/share")).len(), 2);
     }
 
@@ -560,7 +593,10 @@ mod tests {
     #[test]
     fn skips_the_desktop_that_just_failed() {
         let list = vec![wayland("Tom OS", "tomos"), wayland("Hyprland", "hyprland")];
-        assert_eq!(preferred_index(&list, Some("Tom OS"), None, Some("Tom OS")), 1);
+        assert_eq!(
+            preferred_index(&list, Some("Tom OS"), None, Some("Tom OS")),
+            1
+        );
         assert_eq!(preferred_index(&list, Some("Tom OS"), None, None), 0);
         assert_eq!(preferred_index(&list, None, None, Some("hyprland")), 0);
         assert_eq!(preferred_index(&list, None, None, Some("gone")), 0);

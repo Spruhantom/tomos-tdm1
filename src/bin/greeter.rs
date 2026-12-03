@@ -142,7 +142,11 @@ fn palette(theme: Theme) -> &'static Palette {
 fn build_css(theme: Theme, scale: f64) -> String {
     let p = palette(theme);
     let glow = |c: &str, r: u8| {
-        if p.glow { format!("0 0 {r}px alpha({c},0.85)") } else { "none".to_owned() }
+        if p.glow {
+            format!("0 0 {r}px alpha({c},0.85)")
+        } else {
+            "none".to_owned()
+        }
     };
     let (card_shadow, focus, signin, signin_hover, power_hover) = if p.glow {
         (
@@ -216,7 +220,10 @@ struct Finding {
 }
 
 fn finding(level: Level, message: impl Into<String>) -> Finding {
-    Finding { level, message: message.into() }
+    Finding {
+        level,
+        message: message.into(),
+    }
 }
 
 /// Everything `--check` verifies before TDM is made the login screen.
@@ -234,14 +241,23 @@ fn preflight(
     let mut findings = Vec::new();
 
     match (config_path.is_file(), config_explicit) {
-        (true, _) => findings.push(finding(Level::Ok, format!("settings: {}", config_path.display()))),
+        (true, _) => findings.push(finding(
+            Level::Ok,
+            format!("settings: {}", config_path.display()),
+        )),
         (false, true) => findings.push(finding(
             Level::Fail,
-            format!("TDM_CONFIG points at a settings file that does not exist: {}", config_path.display()),
+            format!(
+                "TDM_CONFIG points at a settings file that does not exist: {}",
+                config_path.display()
+            ),
         )),
         (false, false) => findings.push(finding(
             Level::Warn,
-            format!("no settings file at {}; built-in defaults are used", config_path.display()),
+            format!(
+                "no settings file at {}; built-in defaults are used",
+                config_path.display()
+            ),
         )),
     }
 
@@ -250,9 +266,15 @@ fn preflight(
     // fixed, since the whole point is not to hand the machine a broken screen.
     match &config.css {
         Some(path) if path.is_file() => {
-            findings.push(finding(Level::Ok, format!("custom CSS: {}", path.display())));
+            findings.push(finding(
+                Level::Ok,
+                format!("custom CSS: {}", path.display()),
+            ));
         }
-        Some(path) => findings.push(finding(Level::Fail, format!("custom CSS not found: {}", path.display()))),
+        Some(path) => findings.push(finding(
+            Level::Fail,
+            format!("custom CSS not found: {}", path.display()),
+        )),
         None => findings.push(finding(Level::Ok, "custom CSS: none")),
     }
 
@@ -263,7 +285,10 @@ fn preflight(
             } else {
                 findings.push(finding(
                     Level::Warn,
-                    format!("{kind} not found, the bundled one is used: {}", path.display()),
+                    format!(
+                        "{kind} not found, the bundled one is used: {}",
+                        path.display()
+                    ),
                 ));
             }
         }
@@ -275,15 +300,24 @@ fn preflight(
             "no desktop sessions found; nobody could log in from this screen",
         ));
     } else {
-        findings.push(finding(Level::Ok, format!("{sessions} desktop session(s) found")));
+        findings.push(finding(
+            Level::Ok,
+            format!("{sessions} desktop session(s) found"),
+        ));
     }
 
     if icon_font.is_file() {
-        findings.push(finding(Level::Ok, format!("icon font: {}", icon_font.display())));
+        findings.push(finding(
+            Level::Ok,
+            format!("icon font: {}", icon_font.display()),
+        ));
     } else {
         findings.push(finding(
             Level::Warn,
-            format!("icon font missing ({}); icons fall back to your system font", icon_font.display()),
+            format!(
+                "icon font missing ({}); icons fall back to your system font",
+                icon_font.display()
+            ),
         ));
     }
 
@@ -300,9 +334,18 @@ fn check_mode() -> glib::ExitCode {
         .unwrap_or_else(|| PathBuf::from(tdm::config::DEFAULT_PATH));
     let config = Config::load();
     let (sessions, warnings) = session::discover_sessions(&config.session_dirs);
-    let findings = preflight(&config, &path, explicit.is_some(), sessions.len(), Path::new(ICON_FONT));
+    let findings = preflight(
+        &config,
+        &path,
+        explicit.is_some(),
+        sessions.len(),
+        Path::new(ICON_FONT),
+    );
 
-    print_line(&format!("tdm-greeter {} — checking the login screen", tdm::VERSION));
+    print_line(&format!(
+        "tdm-greeter {} — checking the login screen",
+        tdm::VERSION
+    ));
     let mut failures = 0;
     for item in &findings {
         let level = match item.level {
@@ -435,7 +478,9 @@ impl Ui {
     }
 
     fn other_user_selected(&self) -> bool {
-        !self.config.show_users || self.users.is_empty() || self.user_dropdown.selected() as usize >= self.users.len()
+        !self.config.show_users
+            || self.users.is_empty()
+            || self.user_dropdown.selected() as usize >= self.users.len()
     }
 
     fn set_busy(&self, busy: bool) {
@@ -445,11 +490,16 @@ impl Ui {
         self.user_dropdown.set_sensitive(!busy);
         self.username.set_sensitive(!busy);
         self.password.set_sensitive(!busy);
-        self.session_dropdown.set_sensitive(!busy && !self.sessions.is_empty());
+        self.session_dropdown
+            .set_sensitive(!busy && !self.sessions.is_empty());
         self.cancel.set_visible(busy);
-        self.signin.set_sensitive(!busy && !self.sessions.is_empty());
         self.signin
-            .set_label(if busy { t("SIGNING IN…") } else { t("SIGN IN") });
+            .set_sensitive(!busy && !self.sessions.is_empty());
+        self.signin.set_label(if busy {
+            t("SIGNING IN…")
+        } else {
+            t("SIGN IN")
+        });
         // Suspend/restart/shut down must not fire while PAM is mid-conversation.
         for power in &self.power_buttons {
             power.button.set_sensitive(!busy && power.allowed);
@@ -483,14 +533,22 @@ impl Ui {
             self.username.grab_focus();
             return;
         }
-        let Some(session) = self.sessions.get(self.session_dropdown.selected() as usize).cloned() else {
+        let Some(session) = self
+            .sessions
+            .get(self.session_dropdown.selected() as usize)
+            .cloned()
+        else {
             set_status(&self.status, "No desktop session is installed.", "error");
             return;
         };
         let socket = match std::env::var("GREETD_SOCK") {
             Ok(s) => s,
             Err(_) => {
-                set_status(&self.status, "GREETD_SOCK is not set — TDM must be started by greetd.", "error");
+                set_status(
+                    &self.status,
+                    "GREETD_SOCK is not set — TDM must be started by greetd.",
+                    "error",
+                );
                 return;
             }
         };
@@ -539,7 +597,8 @@ impl Ui {
     fn handle(self: &Rc<Self>, event: Event, app: &gtk::Application) -> bool {
         match event {
             Event::Prompt { message, secret } => {
-                self.extra_label.set_text(&message.trim().trim_end_matches(':').to_uppercase());
+                self.extra_label
+                    .set_text(&message.trim().trim_end_matches(':').to_uppercase());
                 // A prompt PAM wants echoed (a username re-entry, some second
                 // factors) must stay readable; only real secrets are hidden.
                 self.extra.set_visibility(!secret);
@@ -585,7 +644,11 @@ impl Ui {
                                     move || {
                                         if let Some(ui) = weak.upgrade() {
                                             if ui.busy.get() {
-                                                set_status(&ui.status, "Returning to the login screen…", "busy");
+                                                set_status(
+                                                    &ui.status,
+                                                    "Returning to the login screen…",
+                                                    "busy",
+                                                );
                                                 app.quit();
                                             }
                                         }
@@ -599,7 +662,11 @@ impl Ui {
             }
             Event::Started => {
                 self.clear_watchdog();
-                set_status(&self.status, "Welcome to Tom OS — starting your desktop…", "busy");
+                set_status(
+                    &self.status,
+                    "Welcome to Tom OS — starting your desktop…",
+                    "busy",
+                );
                 self.update_state(State::confirm);
                 app.quit();
                 return false;
@@ -660,7 +727,11 @@ fn trace_power_buttons(buttons: &[PowerButton]) {
             power.action.label(),
             power.action.polkit_action(),
             power.button.is_sensitive(),
-            if tooltip.is_empty() { "-" } else { tooltip.as_str() },
+            if tooltip.is_empty() {
+                "-"
+            } else {
+                tooltip.as_str()
+            },
         );
     }
 }
@@ -702,7 +773,11 @@ fn power_button(
                 note.remove_css_class("error");
             } else {
                 eprintln!("tdm-greeter: {} failed: {}", action.label(), outcome.detail);
-                set_status(&status, &format!("{} failed: {}", action.label(), outcome.detail), "error");
+                set_status(
+                    &status,
+                    &format!("{} failed: {}", action.label(), outcome.detail),
+                    "error",
+                );
                 note.set_text(&format!("{} failed: {}", action.label(), outcome.detail));
                 note.add_css_class("error");
             }
@@ -714,9 +789,17 @@ fn power_button(
 fn build(app: &gtk::Application, safe: bool) {
     // Safe mode ignores the settings file: the supervisor only gets here after
     // the greeter crashed repeatedly, and those settings are the likely cause.
-    let config = if safe { Config::default() } else { Config::load() };
+    let config = if safe {
+        Config::default()
+    } else {
+        Config::load()
+    };
     let scale = config.scale.resolve(display_scale());
-    let mut state = if config.remember { State::load_from(&State::path()) } else { State::default() };
+    let mut state = if config.remember {
+        State::load_from(&State::path())
+    } else {
+        State::default()
+    };
     // An attempt still in the file means greetd came back to us instead of
     // starting a desktop: the last sign-in did not start. When remembering is
     // off `state` is empty, so nothing is reported or written.
@@ -728,7 +811,11 @@ fn build(app: &gtk::Application, safe: bool) {
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&build_css(config.theme, scale));
     if let Some(display) = gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_USER,
+        );
         gtk::Settings::for_display(&display)
             .set_gtk_application_prefer_dark_theme(config.theme != Theme::Light);
         // Optional user CSS (css = /etc/tdm/style.css), loaded after the theme so it wins.
@@ -738,7 +825,11 @@ fn build(app: &gtk::Application, safe: bool) {
                 eprintln!("tdm-greeter: custom CSS {}: {}", section.to_str(), error);
             });
             custom.load_from_path(path);
-            gtk::style_context_add_provider_for_display(&display, &custom, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &custom,
+                gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
+            );
         } else if let Some(path) = &config.css {
             eprintln!("tdm-greeter: custom CSS not found: {}", path.display());
         }
@@ -811,14 +902,28 @@ fn build(app: &gtk::Application, safe: bool) {
     }
 
     // User picker
-    let users_list = if config.show_users { users::discover_users() } else { Vec::new() };
-    let mut user_labels: Vec<String> = users_list.iter().map(|u| {
-        if u.display_name == u.name { format!("\u{f007}  {}", u.name) } else { format!("\u{f007}  {} ({})", u.display_name, u.name) }
-    }).collect();
+    let users_list = if config.show_users {
+        users::discover_users()
+    } else {
+        Vec::new()
+    };
+    let mut user_labels: Vec<String> = users_list
+        .iter()
+        .map(|u| {
+            if u.display_name == u.name {
+                format!("\u{f007}  {}", u.name)
+            } else {
+                format!("\u{f007}  {} ({})", u.display_name, u.name)
+            }
+        })
+        .collect();
     user_labels.push("\u{f234}  Other user…".to_owned());
     let refs: Vec<&str> = user_labels.iter().map(String::as_str).collect();
     let user_dropdown = gtk::DropDown::from_strings(&refs);
-    let username = gtk::Entry::builder().placeholder_text("username").hexpand(true).build();
+    let username = gtk::Entry::builder()
+        .placeholder_text("username")
+        .hexpand(true)
+        .build();
     username.set_input_purpose(gtk::InputPurpose::FreeForm);
 
     let remembered_user = failed
@@ -826,21 +931,32 @@ fn build(app: &gtk::Application, safe: bool) {
         .map(|(user, _)| user.clone())
         .or_else(|| state.last_user.clone())
         .or_else(|| config.default_user.clone());
-    if let Some(i) = remembered_user.as_deref().and_then(|n| users_list.iter().position(|u| u.name == n)) {
+    if let Some(i) = remembered_user
+        .as_deref()
+        .and_then(|n| users_list.iter().position(|u| u.name == n))
+    {
         user_dropdown.set_selected(i as u32);
     } else if let Some(name) = &remembered_user {
         user_dropdown.set_selected(users_list.len() as u32);
         username.set_text(name);
     }
     let show_picker = config.show_users && !users_list.is_empty();
-    let user_label_target: gtk::Widget = if show_picker { user_dropdown.clone().upcast() } else { username.clone().upcast() };
+    let user_label_target: gtk::Widget = if show_picker {
+        user_dropdown.clone().upcast()
+    } else {
+        username.clone().upcast()
+    };
     card.append(&field_label("_USER", &user_label_target));
     if show_picker {
         card.append(&user_dropdown);
     }
     card.append(&username);
 
-    let password = gtk::PasswordEntry::builder().show_peek_icon(true).hexpand(true).activates_default(false).build();
+    let password = gtk::PasswordEntry::builder()
+        .show_peek_icon(true)
+        .hexpand(true)
+        .activates_default(false)
+        .build();
     password.set_placeholder_text(Some("password"));
     card.append(&field_label("_PASSWORD", &password));
     card.append(&password);
@@ -852,7 +968,10 @@ fn build(app: &gtk::Application, safe: bool) {
 
     // Extra PAM prompt (OTP, password change …)
     let extra_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let extra = gtk::Entry::builder().hexpand(true).visibility(false).build();
+    let extra = gtk::Entry::builder()
+        .hexpand(true)
+        .visibility(false)
+        .build();
     let extra_label = field_label("RESPONSE", &extra);
     extra_box.append(&extra_label);
     extra_box.append(&extra);
@@ -864,7 +983,10 @@ fn build(app: &gtk::Application, safe: bool) {
     for w in &warnings {
         eprintln!("tdm-greeter: {w}");
     }
-    let session_labels: Vec<String> = sessions.iter().map(|s| format!("\u{f108}  {}", s.name)).collect();
+    let session_labels: Vec<String> = sessions
+        .iter()
+        .map(|s| format!("\u{f108}  {}", s.name))
+        .collect();
     let srefs: Vec<&str> = session_labels.iter().map(String::as_str).collect();
     let session_dropdown = if srefs.is_empty() {
         gtk::DropDown::from_strings(&["No desktop sessions found"])
@@ -942,10 +1064,18 @@ fn build(app: &gtk::Application, safe: bool) {
                 button.set_sensitive(false);
                 let reason = format!("Not allowed by polkit: {}", action.polkit_action());
                 button.set_tooltip_text(Some(&reason));
-                eprintln!("tdm-greeter: {} is not authorised ({})", action.label(), action.polkit_action());
+                eprintln!(
+                    "tdm-greeter: {} is not authorised ({})",
+                    action.label(),
+                    action.polkit_action()
+                );
             }
             bottom.append(&button);
-            power_buttons.push(PowerButton { button, allowed, action });
+            power_buttons.push(PowerButton {
+                button,
+                allowed,
+                action,
+            });
         }
         trace_power_buttons(&power_buttons);
 
@@ -964,7 +1094,10 @@ fn build(app: &gtk::Application, safe: bool) {
     let spacer2 = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer2.set_hexpand(true);
     bottom.append(&spacer2);
-    bottom.append(&label(&format!("TDM {}  ·  TOMOS DISPLAY MANAGER", tdm::VERSION), "tdm-footer"));
+    bottom.append(&label(
+        &format!("TDM {}  ·  TOMOS DISPLAY MANAGER", tdm::VERSION),
+        "tdm-footer",
+    ));
     root.append(&bottom);
 
     // Optional idle blanking (`blank_after`): the login screen sits lit for
@@ -1033,34 +1166,66 @@ fn build(app: &gtk::Application, safe: bool) {
         move || {
             let other = ui.other_user_selected();
             ui.username.set_visible(other);
-            if other { ui.username.grab_focus(); } else { ui.password.grab_focus(); }
+            if other {
+                ui.username.grab_focus();
+            } else {
+                ui.password.grab_focus();
+            }
         }
     };
     sync_other();
     {
         let sync_other = sync_other.clone();
-        ui.user_dropdown.connect_selected_notify(move |_| sync_other());
+        ui.user_dropdown
+            .connect_selected_notify(move |_| sync_other());
     }
 
-    { let ui2 = ui.clone(); ui.username.connect_activate(move |_| { ui2.password.grab_focus(); }); }
-    { let ui2 = ui.clone(); ui.password.connect_activate(move |_| ui2.submit()); }
-    { let ui2 = ui.clone(); ui.extra.connect_activate(move |_| ui2.submit()); }
-    { let ui2 = ui.clone(); ui.signin.connect_clicked(move |_| ui2.submit()); }
-    { let ui2 = ui.clone(); ui.cancel.connect_clicked(move |_| ui2.cancel_login()); }
+    {
+        let ui2 = ui.clone();
+        ui.username.connect_activate(move |_| {
+            ui2.password.grab_focus();
+        });
+    }
+    {
+        let ui2 = ui.clone();
+        ui.password.connect_activate(move |_| ui2.submit());
+    }
+    {
+        let ui2 = ui.clone();
+        ui.extra.connect_activate(move |_| ui2.submit());
+    }
+    {
+        let ui2 = ui.clone();
+        ui.signin.connect_clicked(move |_| ui2.submit());
+    }
+    {
+        let ui2 = ui.clone();
+        ui.cancel.connect_clicked(move |_| ui2.cancel_login());
+    }
 
     // Escape cancels a running sign-in
     let keys = gtk::EventControllerKey::new();
-    { let ui2 = ui.clone(); let last = last_activity.clone(); let blank = blank.clone();
-      keys.connect_key_pressed(move |_, key, _, _| {
-        last.set(Instant::now());
-        blank.set_visible(false);
-        if key == gdk::Key::Escape && ui2.busy.get() { ui2.cancel_login(); return glib::Propagation::Stop; }
-        glib::Propagation::Proceed
-    }); }
+    {
+        let ui2 = ui.clone();
+        let last = last_activity.clone();
+        let blank = blank.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            last.set(Instant::now());
+            blank.set_visible(false);
+            if key == gdk::Key::Escape && ui2.busy.get() {
+                ui2.cancel_login();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
     window.add_controller(keys);
 
     // Caps Lock indicator
-    if let Some(keyboard) = gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.keyboard()) {
+    if let Some(keyboard) = gdk::Display::default()
+        .and_then(|d| d.default_seat())
+        .and_then(|s| s.keyboard())
+    {
         caps.set_visible(keyboard.is_caps_locked());
         let caps2 = caps.clone();
         keyboard.connect_caps_lock_state_notify(move |k| caps2.set_visible(k.is_caps_locked()));
@@ -1091,7 +1256,13 @@ fn build(app: &gtk::Application, safe: bool) {
         });
     }
 
-    { let ui2 = ui.clone(); window.connect_close_request(move |_| { ui2.cancel_login(); glib::Propagation::Proceed }); }
+    {
+        let ui2 = ui.clone();
+        window.connect_close_request(move |_| {
+            ui2.cancel_login();
+            glib::Propagation::Proceed
+        });
+    }
 
     // Request fullscreen only after the surface is mapped. Asking before the
     // first commit crashes cage 0.2.x / wlroots 0.19
@@ -1156,7 +1327,10 @@ mod tests {
     fn every_theme_css_has_no_unreplaced_placeholders() {
         for theme in [Theme::Neon, Theme::Dark, Theme::Light, Theme::HighContrast] {
             let css = build_css(theme, 1.0);
-            assert!(!css.contains('@') || !css.contains("@ACCENT"), "placeholder left in {theme:?}");
+            assert!(
+                !css.contains('@') || !css.contains("@ACCENT"),
+                "placeholder left in {theme:?}"
+            );
             assert!(!css.contains("@BG@"));
         }
     }
@@ -1185,15 +1359,25 @@ mod tests {
     #[test]
     fn a_scale_enlarges_the_whole_theme() {
         let css = build_css(Theme::Neon, 1.5);
-        assert!(css.contains("font-size: 54px"), "the 36px title should grow");
-        assert!(css.contains("border-radius: 30px"), "the 20px card radius should grow");
+        assert!(
+            css.contains("font-size: 54px"),
+            "the 36px title should grow"
+        );
+        assert!(
+            css.contains("border-radius: 30px"),
+            "the 20px card radius should grow"
+        );
         assert!(!css.contains("font-size: 36px"));
         // Colours must survive unchanged.
         assert!(css.contains("#ff2d96") && css.contains("#00f0ff"));
     }
 
     fn blocking(findings: &[Finding]) -> Vec<&str> {
-        findings.iter().filter(|f| f.level == Level::Fail).map(|f| f.message.as_str()).collect()
+        findings
+            .iter()
+            .filter(|f| f.level == Level::Fail)
+            .map(|f| f.message.as_str())
+            .collect()
     }
 
     #[test]
@@ -1209,7 +1393,9 @@ mod tests {
             Path::new("/nonexistent/font.otf"),
         );
         assert_eq!(blocking(&findings), Vec::<&str>::new(), "{findings:?}");
-        assert!(findings.iter().any(|f| f.message.contains("2 desktop session(s)")));
+        assert!(findings
+            .iter()
+            .any(|f| f.message.contains("2 desktop session(s)")));
     }
 
     #[test]
@@ -1223,7 +1409,10 @@ mod tests {
             1,
             Path::new("/nonexistent/font.otf"),
         );
-        assert_eq!(blocking(&findings), ["custom CSS not found: /nonexistent/style.css"]);
+        assert_eq!(
+            blocking(&findings),
+            ["custom CSS not found: /nonexistent/style.css"]
+        );
     }
 
     #[test]
@@ -1247,7 +1436,9 @@ mod tests {
             0,
             Path::new("/nonexistent/font.otf"),
         );
-        assert!(blocking(&findings).iter().any(|m| m.contains("no desktop sessions")));
+        assert!(blocking(&findings)
+            .iter()
+            .any(|m| m.contains("no desktop sessions")));
     }
 
     #[test]
@@ -1260,7 +1451,9 @@ mod tests {
             Path::new("/nonexistent/font.otf"),
         );
         assert!(blocking(&findings).is_empty());
-        assert!(findings.iter().any(|f| f.level == Level::Warn && f.message.contains("icon font missing")));
+        assert!(findings
+            .iter()
+            .any(|f| f.level == Level::Warn && f.message.contains("icon font missing")));
     }
 
     #[test]
@@ -1278,6 +1471,9 @@ mod tests {
     fn picks_first_existing_path() {
         let missing = Some(PathBuf::from("/nonexistent.png"));
         assert_eq!(first_existing(&missing, &["/also/missing"]), None);
-        assert_eq!(first_existing(&None, &["/etc/hostname", "/nope"]).is_some(), Path::new("/etc/hostname").is_file());
+        assert_eq!(
+            first_existing(&None, &["/etc/hostname", "/nope"]).is_some(),
+            Path::new("/etc/hostname").is_file()
+        );
     }
 }

@@ -99,8 +99,15 @@ mod tests {
             "# comment\n\nSIGN IN = Anmelden\n  PRESS ANY KEY = Taste drücken  \nempty =\nno equals sign here\n",
         );
         assert_eq!(map.get("SIGN IN").map(String::as_str), Some("Anmelden"));
-        assert_eq!(map.get("PRESS ANY KEY").map(String::as_str), Some("Taste drücken"));
-        assert_eq!(map.len(), 2, "an empty translation must be dropped: {map:?}");
+        assert_eq!(
+            map.get("PRESS ANY KEY").map(String::as_str),
+            Some("Taste drücken")
+        );
+        assert_eq!(
+            map.len(),
+            2,
+            "an empty translation must be dropped: {map:?}"
+        );
     }
 
     #[test]
@@ -110,7 +117,11 @@ mod tests {
         let from = |values: &[&str]| language_from(values.iter().map(|v| (*v).to_owned()));
         assert_eq!(from(&["de_DE.UTF-8"]), "de_DE");
         assert_eq!(from(&["sr_RS@latin"]), "sr_RS");
-        assert_eq!(from(&["", "  ", "ru_RU.UTF-8"]), "ru_RU", "blanks are skipped");
+        assert_eq!(
+            from(&["", "  ", "ru_RU.UTF-8"]),
+            "ru_RU",
+            "blanks are skipped"
+        );
         assert_eq!(from(&[]), "");
     }
 

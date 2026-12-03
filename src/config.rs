@@ -185,10 +185,16 @@ impl Config {
         let mut config = Self::default();
         for raw in contents.lines() {
             let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with(';') || line.starts_with('[') {
+            if line.is_empty()
+                || line.starts_with('#')
+                || line.starts_with(';')
+                || line.starts_with('[')
+            {
                 continue;
             }
-            let Some((key, value)) = line.split_once('=') else { continue };
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
             let value = value.trim();
             match key.trim().to_ascii_lowercase().as_str() {
                 "theme" => config.theme = Theme::parse(value),
@@ -211,17 +217,15 @@ impl Config {
                         .map(|seconds| seconds.min(86_400))
                         .unwrap_or(config.blank_after)
                 }
-                "accessibility" => {
-                    config.accessibility = parse_bool(value, config.accessibility)
-                }
+                "accessibility" => config.accessibility = parse_bool(value, config.accessibility),
                 "keyboard_layout" => {
                     // Only xkb-safe characters: this string ends up in the
                     // greetd command's environment.
                     config.keyboard_layout = non_empty(value)
                         .filter(|value| {
-                            value
-                                .chars()
-                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '-' | '_' | ':'))
+                            value.chars().all(|c| {
+                                c.is_ascii_alphanumeric() || matches!(c, ',' | '-' | '_' | ':')
+                            })
                         })
                         .unwrap_or_default();
                 }
@@ -229,12 +233,18 @@ impl Config {
                 "output" => {
                     config.output = non_empty(value)
                         .filter(|value| {
-                            value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                            value
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
                         })
                         .unwrap_or_default();
                 }
-                "clock_format" => config.clock_format = non_empty(value).unwrap_or(config.clock_format),
-                "date_format" => config.date_format = non_empty(value).unwrap_or(config.date_format),
+                "clock_format" => {
+                    config.clock_format = non_empty(value).unwrap_or(config.clock_format)
+                }
+                "date_format" => {
+                    config.date_format = non_empty(value).unwrap_or(config.date_format)
+                }
                 "scale" => config.scale = Scale::parse(value),
                 "session_dirs" => {
                     config.session_dirs = value
@@ -252,7 +262,9 @@ impl Config {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        fs::read_to_string(path).map(|c| Self::parse(&c)).unwrap_or_default()
+        fs::read_to_string(path)
+            .map(|c| Self::parse(&c))
+            .unwrap_or_default()
     }
 
     /// Load `/etc/tdm/greeter.conf` (or `$TDM_CONFIG`), then apply `$TDM_THEME`.
@@ -338,7 +350,10 @@ mod tests {
         assert!(Config::parse("").session_dirs.is_empty());
         assert_eq!(
             Config::parse("session_dirs = /opt/share:/usr/local/share\n").session_dirs,
-            [PathBuf::from("/opt/share"), PathBuf::from("/usr/local/share")]
+            [
+                PathBuf::from("/opt/share"),
+                PathBuf::from("/usr/local/share")
+            ]
         );
         assert!(Config::parse("session_dirs =\n").session_dirs.is_empty());
     }

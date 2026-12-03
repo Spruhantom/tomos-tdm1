@@ -28,8 +28,14 @@ pub enum Request {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     Success,
-    Error { error_type: ErrorType, description: String },
-    AuthMessage { auth_message_type: AuthMessageType, auth_message: String },
+    Error {
+        error_type: ErrorType,
+        description: String,
+    },
+    AuthMessage {
+        auth_message_type: AuthMessageType,
+        auth_message: String,
+    },
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -70,8 +76,10 @@ impl AuthMessageType {
 }
 
 pub fn send_request<W: Write>(stream: &mut W, request: &Request) -> Result<(), String> {
-    let payload = serde_json::to_vec(request).map_err(|e| format!("Could not encode greetd request: {e}"))?;
-    let length = u32::try_from(payload.len()).map_err(|_| "greetd request is too large".to_owned())?;
+    let payload =
+        serde_json::to_vec(request).map_err(|e| format!("Could not encode greetd request: {e}"))?;
+    let length =
+        u32::try_from(payload.len()).map_err(|_| "greetd request is too large".to_owned())?;
     stream
         .write_all(&length.to_ne_bytes())
         .and_then(|()| stream.write_all(&payload))
@@ -99,7 +107,10 @@ pub fn read_response<R: Read>(stream: &mut R) -> Result<Response, String> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
     /// PAM needs another answer (not the main password).
-    Prompt { message: String, secret: bool },
+    Prompt {
+        message: String,
+        secret: bool,
+    },
     /// Informational / warning text from PAM.
     Info(String),
     /// greetd accepted the sign-in and the desktop is about to be started.
@@ -136,7 +147,12 @@ fn cancel(stream: &mut UnixStream) {
 }
 
 /// Run a full login conversation against the greetd socket at `socket`.
-pub fn login(socket: &str, request: LoginRequest, events: &Sender<Event>, replies: &Receiver<Reply>) {
+pub fn login(
+    socket: &str,
+    request: LoginRequest,
+    events: &Sender<Event>,
+    replies: &Receiver<Reply>,
+) {
     let event = match converse(socket, request, events, replies) {
         Ok(event) | Err(event) => event,
     };
@@ -150,11 +166,22 @@ fn converse(
     replies: &Receiver<Reply>,
 ) -> Result<Event, Event> {
     let fail = |m: String| Event::Failed(m);
-    let mut stream = UnixStream::connect(socket).map_err(|e| fail(format!("Cannot connect to greetd: {e}")))?;
-    stream.set_read_timeout(Some(PROMPT_TIMEOUT)).map_err(|e| fail(e.to_string()))?;
-    stream.set_write_timeout(Some(Duration::from_secs(30))).map_err(|e| fail(e.to_string()))?;
+    let mut stream =
+        UnixStream::connect(socket).map_err(|e| fail(format!("Cannot connect to greetd: {e}")))?;
+    stream
+        .set_read_timeout(Some(PROMPT_TIMEOUT))
+        .map_err(|e| fail(e.to_string()))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(30)))
+        .map_err(|e| fail(e.to_string()))?;
 
-    send_request(&mut stream, &Request::CreateSession { username: request.username.clone() }).map_err(fail)?;
+    send_request(
+        &mut stream,
+        &Request::CreateSession {
+            username: request.username.clone(),
+        },
+    )
+    .map_err(fail)?;
     let mut password = Some(request.password);
 
     loop {
@@ -163,7 +190,10 @@ fn converse(
                 let _ = events.send(Event::Starting);
                 send_request(
                     &mut stream,
-                    &Request::StartSession { cmd: request.command.clone(), env: request.env.clone() },
+                    &Request::StartSession {
+                        cmd: request.command.clone(),
+                        env: request.env.clone(),
+                    },
                 )
                 .map_err(fail)?;
                 return match read_response(&mut stream).map_err(fail)? {
@@ -174,18 +204,26 @@ fn converse(
                     }
                     Response::AuthMessage { .. } => {
                         cancel(&mut stream);
-                        Err(fail("Unexpected prompt while starting the desktop.".to_owned()))
+                        Err(fail(
+                            "Unexpected prompt while starting the desktop.".to_owned(),
+                        ))
                     }
                 };
             }
-            Response::Error { error_type, description } => {
+            Response::Error {
+                error_type,
+                description,
+            } => {
                 cancel(&mut stream);
                 return Err(match error_type {
                     ErrorType::AuthError => Event::AuthFailed(friendly_auth_error(&description)),
                     ErrorType::Error => fail(format!("greetd: {description}")),
                 });
             }
-            Response::AuthMessage { auth_message_type, auth_message } => {
+            Response::AuthMessage {
+                auth_message_type,
+                auth_message,
+            } => {
                 let answer = match auth_message_type.prompt_kind() {
                     PromptKind::Info => {
                         let _ = events.send(Event::Info(auth_message));
@@ -195,7 +233,10 @@ fn converse(
                     kind => {
                         let secret = kind == PromptKind::Secret;
                         events
-                            .send(Event::Prompt { message: auth_message, secret })
+                            .send(Event::Prompt {
+                                message: auth_message,
+                                secret,
+                            })
                             .map_err(|_| fail("Greeter closed.".to_owned()))?;
                         match replies.recv_timeout(PROMPT_TIMEOUT) {
                             Ok(Reply::Answer(answer)) => Some(answer),
@@ -205,7 +246,9 @@ fn converse(
                             }
                             Err(RecvTimeoutError::Timeout) => {
                                 cancel(&mut stream);
-                                return Err(fail("Sign-in timed out. Please try again.".to_owned()));
+                                return Err(fail(
+                                    "Sign-in timed out. Please try again.".to_owned(),
+                                ));
                             }
                             Err(RecvTimeoutError::Disconnected) => {
                                 cancel(&mut stream);
@@ -214,7 +257,11 @@ fn converse(
                         }
                     }
                 };
-                send_request(&mut stream, &Request::PostAuthMessageResponse { response: answer }).map_err(fail)?;
+                send_request(
+                    &mut stream,
+                    &Request::PostAuthMessageResponse { response: answer },
+                )
+                .map_err(fail)?;
             }
         }
     }
@@ -257,7 +304,11 @@ mod tests {
     }
 
     fn socket_path(tag: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("tdm-{tag}-{}-{:?}.sock", std::process::id(), thread::current().id()))
+        std::env::temp_dir().join(format!(
+            "tdm-{tag}-{}-{:?}.sock",
+            std::process::id(),
+            thread::current().id()
+        ))
     }
 
     fn request() -> LoginRequest {
@@ -276,7 +327,10 @@ mod tests {
         })));
         assert_eq!(
             read_response(&mut c).unwrap(),
-            Response::AuthMessage { auth_message_type: AuthMessageType::Secret, auth_message: "Password:".into() }
+            Response::AuthMessage {
+                auth_message_type: AuthMessageType::Secret,
+                auth_message: "Password:".into()
+            }
         );
     }
 
@@ -291,15 +345,28 @@ mod tests {
     #[test]
     fn encodes_start_session() {
         let mut c = Cursor::new(Vec::new());
-        send_request(&mut c, &Request::StartSession { cmd: vec!["a".into()], env: vec!["B=c".into()] }).unwrap();
+        send_request(
+            &mut c,
+            &Request::StartSession {
+                cmd: vec!["a".into()],
+                env: vec!["B=c".into()],
+            },
+        )
+        .unwrap();
         let bytes = c.into_inner();
         let v: serde_json::Value = serde_json::from_slice(&bytes[4..]).unwrap();
-        assert_eq!(v, serde_json::json!({"type": "start_session", "cmd": ["a"], "env": ["B=c"]}));
+        assert_eq!(
+            v,
+            serde_json::json!({"type": "start_session", "cmd": ["a"], "env": ["B=c"]})
+        );
     }
 
     #[test]
     fn rejects_oversized_and_empty_frames() {
-        assert!(read_response(&mut Cursor::new((MAX_RESPONSE_BYTES + 1).to_ne_bytes().to_vec())).is_err());
+        assert!(read_response(&mut Cursor::new(
+            (MAX_RESPONSE_BYTES + 1).to_ne_bytes().to_vec()
+        ))
+        .is_err());
         assert!(read_response(&mut Cursor::new(0_u32.to_ne_bytes().to_vec())).is_err());
     }
 
@@ -309,10 +376,19 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let server = thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            assert_eq!(read_req(&mut s), serde_json::json!({"type": "create_session", "username": "tom"}));
-            write_resp(&mut s, serde_json::json!({"type": "auth_message", "auth_message_type": "info", "auth_message": "hello"}));
+            assert_eq!(
+                read_req(&mut s),
+                serde_json::json!({"type": "create_session", "username": "tom"})
+            );
+            write_resp(
+                &mut s,
+                serde_json::json!({"type": "auth_message", "auth_message_type": "info", "auth_message": "hello"}),
+            );
             assert_eq!(read_req(&mut s)["response"], serde_json::Value::Null);
-            write_resp(&mut s, serde_json::json!({"type": "auth_message", "auth_message_type": "secret", "auth_message": "Password:"}));
+            write_resp(
+                &mut s,
+                serde_json::json!({"type": "auth_message", "auth_message_type": "secret", "auth_message": "Password:"}),
+            );
             assert_eq!(read_req(&mut s)["response"], "live");
             write_resp(&mut s, serde_json::json!({"type": "success"}));
             let start = read_req(&mut s);
@@ -336,9 +412,15 @@ mod tests {
         let server = thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             read_req(&mut s);
-            write_resp(&mut s, serde_json::json!({"type": "auth_message", "auth_message_type": "secret", "auth_message": "Password:"}));
+            write_resp(
+                &mut s,
+                serde_json::json!({"type": "auth_message", "auth_message_type": "secret", "auth_message": "Password:"}),
+            );
             read_req(&mut s);
-            write_resp(&mut s, serde_json::json!({"type": "auth_message", "auth_message_type": "secret", "auth_message": "OTP:"}));
+            write_resp(
+                &mut s,
+                serde_json::json!({"type": "auth_message", "auth_message_type": "secret", "auth_message": "OTP:"}),
+            );
             assert_eq!(read_req(&mut s)["response"], "123456");
             write_resp(&mut s, serde_json::json!({"type": "success"}));
             read_req(&mut s);
@@ -348,7 +430,13 @@ mod tests {
         let (rtx, rrx) = mpsc::channel();
         let p = path.clone();
         let worker = thread::spawn(move || login(p.to_str().unwrap(), request(), &etx, &rrx));
-        assert_eq!(erx.recv().unwrap(), Event::Prompt { message: "OTP:".into(), secret: true });
+        assert_eq!(
+            erx.recv().unwrap(),
+            Event::Prompt {
+                message: "OTP:".into(),
+                secret: true
+            }
+        );
         rtx.send(Reply::Answer("123456".into())).unwrap();
         assert_eq!(erx.recv().unwrap(), Event::Starting);
         assert_eq!(erx.recv().unwrap(), Event::Started);
@@ -364,9 +452,15 @@ mod tests {
         let server = thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             read_req(&mut s);
-            write_resp(&mut s, serde_json::json!({"type": "auth_message", "auth_message_type": "secret", "auth_message": "Password:"}));
+            write_resp(
+                &mut s,
+                serde_json::json!({"type": "auth_message", "auth_message_type": "secret", "auth_message": "Password:"}),
+            );
             read_req(&mut s);
-            write_resp(&mut s, serde_json::json!({"type": "error", "error_type": "auth_error", "description": "pam_authenticate: AUTH_ERR"}));
+            write_resp(
+                &mut s,
+                serde_json::json!({"type": "error", "error_type": "auth_error", "description": "pam_authenticate: AUTH_ERR"}),
+            );
             assert_eq!(read_req(&mut s)["type"], "cancel_session");
             write_resp(&mut s, serde_json::json!({"type": "success"}));
         });
@@ -374,7 +468,10 @@ mod tests {
         let (_rtx, rrx) = mpsc::channel();
         login(path.to_str().unwrap(), request(), &etx, &rrx);
         server.join().unwrap();
-        assert_eq!(erx.recv().unwrap(), Event::AuthFailed("Wrong username or password.".into()));
+        assert_eq!(
+            erx.recv().unwrap(),
+            Event::AuthFailed("Wrong username or password.".into())
+        );
         let _ = std::fs::remove_file(path);
     }
 }

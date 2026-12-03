@@ -1,9 +1,9 @@
+use std::env;
+use std::process::ExitCode;
 use tdm::config::Config;
 use tdm::power;
 use tdm::session::{self, discover_sessions};
 use tdm::users::discover_users;
-use std::env;
-use std::process::ExitCode;
 
 /// Print a line, ignoring a closed pipe.
 ///
@@ -50,7 +50,10 @@ fn migrate_greetd(contents: &str) -> Option<String> {
                     if let Some(index) = words.iter().position(|word| *word == "cage") {
                         words.truncate(index);
                     }
-                    if words.last().is_some_and(|word| word.ends_with("tdm-greeter")) {
+                    if words
+                        .last()
+                        .is_some_and(|word| word.ends_with("tdm-greeter"))
+                    {
                         words.pop();
                     }
                     let mut new_value = words.join(" ");
@@ -59,7 +62,10 @@ fn migrate_greetd(contents: &str) -> Option<String> {
                     }
                     new_value.push_str("/usr/bin/tdm-session");
                     let indent = &line[..line.len() - trimmed.len()];
-                    out.push_str(&format!("{indent}command = \"{new_value}\"{}\n", &line[end + 1..]));
+                    out.push_str(&format!(
+                        "{indent}command = \"{new_value}\"{}\n",
+                        &line[end + 1..]
+                    ));
                     changed = true;
                     continue;
                 }
@@ -139,7 +145,11 @@ fn doctor_report() -> String {
     let greetd_path = "/etc/greetd/config.toml";
     let greetd = std::fs::read_to_string(greetd_path).unwrap_or_default();
     let mut report = String::new();
-    let _ = writeln!(report, "TomOS Display Manager {} - diagnostics", tdm::VERSION);
+    let _ = writeln!(
+        report,
+        "TomOS Display Manager {} - diagnostics",
+        tdm::VERSION
+    );
     let _ = writeln!(report, "kernel:        {}", first_line("/proc/version"));
     let _ = writeln!(
         report,
@@ -163,17 +173,30 @@ fn doctor_report() -> String {
         );
     }
     let (sessions, warnings) = discover_sessions(&config.session_dirs);
-    let _ = writeln!(report, "sessions:      {} ({})", sessions.len(), warnings.len());
+    let _ = writeln!(
+        report,
+        "sessions:      {} ({})",
+        sessions.len(),
+        warnings.len()
+    );
     let _ = writeln!(report, "theme:         {:?}", config.theme);
     let _ = writeln!(
         report,
         "keyboard:      {}",
-        if config.keyboard_layout.is_empty() { "system default" } else { &config.keyboard_layout }
+        if config.keyboard_layout.is_empty() {
+            "system default"
+        } else {
+            &config.keyboard_layout
+        }
     );
     let _ = writeln!(
         report,
         "output:        {}",
-        if config.output.is_empty() { "cage default" } else { &config.output }
+        if config.output.is_empty() {
+            "cage default"
+        } else {
+            &config.output
+        }
     );
     let _ = writeln!(report, "blank_after:   {}", config.blank_after);
     let _ = writeln!(report, "accessibility: {}", config.accessibility);
@@ -183,7 +206,11 @@ fn doctor_report() -> String {
         "screen reader: {}",
         screen_reader().as_deref().unwrap_or("none installed")
     );
-    for action in [power::Action::Suspend, power::Action::Reboot, power::Action::PowerOff] {
+    for action in [
+        power::Action::Suspend,
+        power::Action::Reboot,
+        power::Action::PowerOff,
+    ] {
         let _ = writeln!(
             report,
             "polkit {:<45} {:?}",
@@ -194,7 +221,11 @@ fn doctor_report() -> String {
     let _ = writeln!(
         report,
         "\n--- {greetd_path} ---\n{}",
-        if greetd.is_empty() { "(not present)".to_owned() } else { greetd }
+        if greetd.is_empty() {
+            "(not present)".to_owned()
+        } else {
+            greetd
+        }
     );
     let _ = writeln!(
         report,
@@ -202,8 +233,15 @@ fn doctor_report() -> String {
         std::fs::read_to_string("/etc/tdm/greeter.conf")
             .unwrap_or_else(|_| "(not present)".to_owned())
     );
-    for path in ["/var/lib/tdm/greeter.log", "/var/lib/tdm/greeter.log.previous"] {
-        let _ = writeln!(report, "\n--- {path} (last 40 lines) ---\n{}", tail(path, 40));
+    for path in [
+        "/var/lib/tdm/greeter.log",
+        "/var/lib/tdm/greeter.log.previous",
+    ] {
+        let _ = writeln!(
+            report,
+            "\n--- {path} (last 40 lines) ---\n{}",
+            tail(path, 40)
+        );
     }
     let _ = writeln!(
         report,
@@ -279,8 +317,9 @@ fn run() -> Result<(), String> {
                 None => out!("greetd already starts /usr/bin/tdm-session; nothing to do."),
                 Some(updated) => {
                     let backup = format!("{path}.before-tdm-migrate");
-                    std::fs::copy(path, &backup)
-                        .map_err(|error| format!("cannot back up {path}: {error} (run with sudo)"))?;
+                    std::fs::copy(path, &backup).map_err(|error| {
+                        format!("cannot back up {path}: {error} (run with sudo)")
+                    })?;
                     std::fs::write(path, &updated)
                         .map_err(|error| format!("cannot write {path}: {error} (run with sudo)"))?;
                     out!("greetd now starts /usr/bin/tdm-session (the crash supervisor).");
@@ -292,7 +331,9 @@ fn run() -> Result<(), String> {
         "power" => {
             let name = env::args().nth(2).unwrap_or_default();
             let action = power::Action::from_name(&name).ok_or_else(|| {
-                format!("unknown action '{name}': try suspend, hibernate, reboot, poweroff or firmware")
+                format!(
+                    "unknown action '{name}': try suspend, hibernate, reboot, poweroff or firmware"
+                )
             })?;
             let outcome = power::perform(action);
             if !outcome.success {
@@ -304,7 +345,11 @@ fn run() -> Result<(), String> {
         "check" => {
             let config = Config::load();
             for (directory, kind) in session::search_dirs(&config.session_dirs) {
-                out!("{:<10} session directory: {}", kind.label(), directory.display());
+                out!(
+                    "{:<10} session directory: {}",
+                    kind.label(),
+                    directory.display()
+                );
             }
             let (sessions, warnings) = discover_sessions(&config.session_dirs);
             out!("Valid visible sessions:    {}", sessions.len());
@@ -344,7 +389,10 @@ fn run() -> Result<(), String> {
                 if config.blank_after == 0 {
                     "off".to_owned()
                 } else {
-                    format!("after {}s (black overlay; the backlight stays on)", config.blank_after)
+                    format!(
+                        "after {}s (black overlay; the backlight stays on)",
+                        config.blank_after
+                    )
                 }
             );
             out!(
@@ -390,16 +438,31 @@ fn run() -> Result<(), String> {
             // worth reporting: a missing rule looks exactly like a dead button.
             out!(
                 "Power commands:            systemctl {}, loginctl {}",
-                if std::path::Path::new("/usr/bin/systemctl").is_file() { "yes" } else { "MISSING" },
-                if std::path::Path::new("/usr/bin/loginctl").is_file() { "yes" } else { "no" }
+                if std::path::Path::new("/usr/bin/systemctl").is_file() {
+                    "yes"
+                } else {
+                    "MISSING"
+                },
+                if std::path::Path::new("/usr/bin/loginctl").is_file() {
+                    "yes"
+                } else {
+                    "no"
+                }
             );
             out!(
                 "Power buttons:             {}",
-                if config.show_power { "shown" } else { "hidden (show_power = false)" }
+                if config.show_power {
+                    "shown"
+                } else {
+                    "hidden (show_power = false)"
+                }
             );
             let rules = std::fs::read_to_string("/etc/polkit-1/rules.d/50-tdm-greeter.rules")
                 .unwrap_or_default();
-            out!("Power polkit rule:         {}", power_rule_status(&rules, greeter_user(&greetd).as_deref()));
+            out!(
+                "Power polkit rule:         {}",
+                power_rule_status(&rules, greeter_user(&greetd).as_deref())
+            );
             let dm = std::fs::read_link("/etc/systemd/system/display-manager.service")
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| "not set".to_owned());
@@ -407,7 +470,9 @@ fn run() -> Result<(), String> {
             out!("Greeter theme:             {}", config.theme.name());
             out!("Display scale:             {}", config.scale.describe());
             match &config.css {
-                Some(path) if path.is_file() => out!("Custom CSS:                {}", path.display()),
+                Some(path) if path.is_file() => {
+                    out!("Custom CSS:                {}", path.display())
+                }
                 Some(path) => out!("Custom CSS:                MISSING ({})", path.display()),
                 None => out!("Custom CSS:                none"),
             }
@@ -457,7 +522,11 @@ mod tests {
             new,
             "[default_session]\ncommand = \"env GDK_DEBUG=no-portals NO_AT_BRIDGE=1 GSK_RENDERER=cairo /usr/bin/tdm-session\"\nuser = \"_greetd\"\n"
         );
-        assert_eq!(migrate_greetd(&new), None, "migrating twice must do nothing");
+        assert_eq!(
+            migrate_greetd(&new),
+            None,
+            "migrating twice must do nothing"
+        );
     }
 
     #[test]
