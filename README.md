@@ -114,6 +114,8 @@ date_format = %A %e %B
 
 **[The customising guide](docs/CUSTOMISING.md)** covers every setting, the themes, your own wallpaper and logo, clock formats, custom CSS (with a list of the parts you can style), and how to preview changes in a window before you log out.
 
+**[Two-factor sign-in](docs/TWO-FACTOR.md)** adds a code from an authenticator app after the password: PAM asks for it, the login screen shows a code field, and `tdm 2fa` enrolls and checks each account.
+
 ## Command line
 
 ```sh
@@ -124,6 +126,7 @@ tdm check             # sessions, greetd setup, theme, keyboard, output, reader
 tdm doctor            # settings, config, verdicts and both crash logs in one file
 tdm power suspend     # also: hibernate, reboot, poweroff, firmware (through polkit)
 tdm migrate           # point greetd at the crash supervisor (needs sudo)
+tdm 2fa enable        # ask for an authenticator-app code at sign-in (see docs)
 tdm-greeter --print-css           # the CSS of the current theme
 tdm-greeter --check               # would this setup give you a working login screen?
 TDM_WINDOWED=1 tdm-greeter        # preview in a window

@@ -229,7 +229,15 @@ fn converse(
                         let _ = events.send(Event::Info(auth_message));
                         None
                     }
-                    PromptKind::Secret if password.is_some() => password.take(),
+                    // The typed password answers the password prompt. A PAM
+                    // stack that asks for the code first (the second-factor
+                    // module above pam_unix) must not be handed the password
+                    // as its one-time code, or every such login fails.
+                    PromptKind::Secret
+                        if password.is_some() && !is_one_time_code_prompt(&auth_message) =>
+                    {
+                        password.take()
+                    }
                     kind => {
                         let secret = kind == PromptKind::Secret;
                         events
@@ -274,6 +282,19 @@ fn friendly_auth_error(description: &str) -> String {
     } else {
         format!("Sign-in refused: {description}")
     }
+}
+
+/// Whether a PAM prompt asks for a code from an authenticator app.
+///
+/// Such a prompt is never answered with the typed password; it goes to the
+/// login screen instead. Prompts that do not name themselves one of these
+/// keep the previous behaviour, so a password prompt in a language this does
+/// not know still signs in without being typed twice.
+fn is_one_time_code_prompt(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    ["code", "otp", "one-time", "verification", "token", "2fa"]
+        .iter()
+        .any(|word| message.contains(word))
 }
 
 #[cfg(test)]
@@ -443,6 +464,59 @@ mod tests {
         worker.join().unwrap();
         server.join().unwrap();
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_code_prompt_is_not_answered_with_the_typed_password() {
+        // pam_google_authenticator above pam_unix asks for the code first; the
+        // password typed before signing in must still be the password.
+        let path = socket_path("codefirst");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            read_req(&mut s);
+            write_resp(
+                &mut s,
+                serde_json::json!({"type": "auth_message", "auth_message_type": "secret", "auth_message": "Verification code:"}),
+            );
+            assert_eq!(read_req(&mut s)["response"], "123456");
+            write_resp(
+                &mut s,
+                serde_json::json!({"type": "auth_message", "auth_message_type": "secret", "auth_message": "Password:"}),
+            );
+            assert_eq!(read_req(&mut s)["response"], "live");
+            write_resp(&mut s, serde_json::json!({"type": "success"}));
+            read_req(&mut s);
+            write_resp(&mut s, serde_json::json!({"type": "success"}));
+        });
+        let (etx, erx) = mpsc::channel();
+        let (rtx, rrx) = mpsc::channel();
+        let p = path.clone();
+        let worker = thread::spawn(move || login(p.to_str().unwrap(), request(), &etx, &rrx));
+        assert_eq!(
+            erx.recv().unwrap(),
+            Event::Prompt {
+                message: "Verification code:".into(),
+                secret: true
+            }
+        );
+        rtx.send(Reply::Answer("123456".into())).unwrap();
+        assert_eq!(erx.recv().unwrap(), Event::Starting);
+        assert_eq!(erx.recv().unwrap(), Event::Started);
+        worker.join().unwrap();
+        server.join().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn only_a_prompt_that_names_a_code_is_treated_as_one() {
+        assert!(is_one_time_code_prompt("Verification code:"));
+        assert!(is_one_time_code_prompt(
+            "One-time password (OATH) for `tom`:"
+        ));
+        assert!(is_one_time_code_prompt("CODE:"));
+        assert!(!is_one_time_code_prompt("Password:"));
+        assert!(!is_one_time_code_prompt("Login:"));
     }
 
     #[test]

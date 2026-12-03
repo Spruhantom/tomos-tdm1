@@ -1,0 +1,253 @@
+//! Second factor (TOTP) for the login screen.
+//!
+//! The code is not checked by TDM. greetd authenticates through PAM, and a
+//! `pam_google_authenticator.so` line in `/etc/pam.d/greetd` makes PAM ask
+//! for the six-digit code after the password; the greeter already answers
+//! extra prompts, so the login screen needs no new UI for it.
+//!
+//! What PAM cannot do is enroll a secret, so this module covers that side:
+//! writing `~/.google_authenticator` in the format the module reads, and
+//! telling the user whether the PAM stack is actually wired up.
+
+use std::path::{Path, PathBuf};
+
+/// Per-user secret file, as written by `google-authenticator`.
+pub const SECRET_FILE: &str = ".google_authenticator";
+/// The PAM service greetd asks when someone signs in at the login screen.
+pub const PAM_SERVICE: &str = "/etc/pam.d/greetd";
+/// The module that turns a PAM prompt into "type the code from your app".
+pub const MODULE: &str = "pam_google_authenticator.so";
+/// What the authenticator app shows as the account's issuer.
+pub const ISSUER: &str = "TomOS";
+
+/// Where distributions put PAM modules (`/usr/lib64` on Fedora, the
+/// multiarch directory on Debian, plain `/usr/lib` on Arch).
+const MODULE_DIRS: [&str; 7] = [
+    "/usr/lib/x86_64-linux-gnu/security",
+    "/usr/lib/aarch64-linux-gnu/security",
+    "/usr/lib/security",
+    "/usr/lib64/security",
+    "/lib/x86_64-linux-gnu/security",
+    "/lib64/security",
+    "/lib/security",
+];
+
+/// The line to add to the PAM service, and why it goes where it says.
+pub fn pam_snippet() -> &'static str {
+    "auth required pam_google_authenticator.so nullok"
+}
+
+pub fn module_path() -> Option<PathBuf> {
+    module_dirs()
+        .into_iter()
+        .map(|dir| Path::new(dir).join(MODULE))
+        .find(|path| path.is_file())
+}
+
+/// The directories searched for the module. Public so `tdm 2fa status` can
+/// say where it looked instead of only that it found nothing.
+pub fn module_dirs() -> Vec<&'static str> {
+    MODULE_DIRS.to_vec()
+}
+
+pub fn secret_path(home: &Path) -> PathBuf {
+    home.join(SECRET_FILE)
+}
+
+/// Home directory for `user`, from `/etc/passwd`-formatted text.
+pub fn home_dir(passwd: &str, user: &str) -> Option<PathBuf> {
+    passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() < 6 || fields[0] != user || fields[5].is_empty() {
+            return None;
+        }
+        Some(PathBuf::from(fields[5]))
+    })
+}
+
+/// RFC 4648 base32, uppercase and unpadded — what authenticator apps expect.
+pub fn base32(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = String::new();
+    let mut buffer: u32 = 0;
+    let mut bits = 0;
+    for byte in data {
+        buffer = (buffer << 8) | u32::from(*byte);
+        bits += 8;
+        while bits >= 5 {
+            let index = ((buffer >> (bits - 5)) & 0x1f) as usize;
+            out.push(ALPHABET[index] as char);
+            bits -= 5;
+        }
+    }
+    if bits > 0 {
+        let index = ((buffer << (5 - bits)) & 0x1f) as usize;
+        out.push(ALPHABET[index] as char);
+    }
+    out
+}
+
+/// 160 bits of entropy from the kernel, as `google-authenticator` uses.
+pub fn random_secret() -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut bytes = vec![0u8; 20];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|error| format!("cannot read /dev/urandom: {error}"))?;
+    Ok(bytes)
+}
+
+/// `otpauth://` URI an authenticator app can scan or import.
+pub fn otpauth_url(issuer: &str, account: &str, secret: &str) -> String {
+    format!(
+        "otpauth://totp/{}:{}?secret={}&issuer={}&algorithm=SHA1&digits=6&period=30",
+        percent_encode(issuer),
+        percent_encode(account),
+        secret,
+        percent_encode(issuer)
+    )
+}
+
+/// Percent-encode everything but the RFC 3986 unreserved characters.
+fn percent_encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The file `pam_google_authenticator` reads: the secret, then its options.
+pub fn file_contents(secret: &str) -> String {
+    format!("{secret}\n\" RATE_LIMIT 3 30\n\" WINDOW_SIZE 17\n\" DISALLOW_REUSE\n\" TOTP_AUTH\n")
+}
+
+/// How `/etc/pam.d/greetd` handles the second factor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PamWiring {
+    /// The service file does not exist (greetd is not installed here).
+    NoService,
+    /// No `pam_google_authenticator.so` line: codes are never asked for.
+    Missing,
+    /// Wired, but nothing in the stack asks for a password first.
+    NoPasswordLine,
+    /// Wired before the password prompt: the greeter's typed password would
+    /// be answered to the code prompt instead.
+    BeforePassword,
+    /// Wired after the password prompt, which is what the greeter expects.
+    AfterPassword,
+}
+
+pub fn pam_wiring(contents: &str) -> PamWiring {
+    let mut module_line = None;
+    let mut password_line = None;
+    for (index, line) in contents.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if module_line.is_none() && trimmed.contains(MODULE) {
+            module_line = Some(index);
+        }
+        // The password comes from pam_unix, directly or through the distro's
+        // shared stack: `@include common-auth` on Debian/Ubuntu,
+        // `auth substack password-auth` on Fedora, `system-auth` elsewhere.
+        if password_line.is_none()
+            && (trimmed.contains("pam_unix.so")
+                || trimmed.contains("common-auth")
+                || trimmed.contains("system-auth")
+                || trimmed.contains("password-auth"))
+        {
+            password_line = Some(index);
+        }
+    }
+    match (module_line, password_line) {
+        (None, _) => PamWiring::Missing,
+        (Some(_), None) => PamWiring::NoPasswordLine,
+        (Some(module), Some(password)) if module > password => PamWiring::AfterPassword,
+        (Some(_), Some(_)) => PamWiring::BeforePassword,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base32_matches_the_rfc4648_vectors() {
+        assert_eq!(base32(b""), "");
+        assert_eq!(base32(b"f"), "MY");
+        assert_eq!(base32(b"fo"), "MZXQ");
+        assert_eq!(base32(b"foo"), "MZXW6");
+        assert_eq!(base32(b"foob"), "MZXW6YQ");
+        assert_eq!(base32(b"fooba"), "MZXW6YTB");
+        assert_eq!(base32(b"foobar"), "MZXW6YTBOI");
+    }
+
+    #[test]
+    fn a_secret_is_thirty_two_characters_of_base32() {
+        let secret = base32(&random_secret().unwrap());
+        assert_eq!(secret.len(), 32);
+        assert!(secret
+            .chars()
+            .all(|c| "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".contains(c)));
+    }
+
+    #[test]
+    fn the_uri_an_app_scans_is_escaped() {
+        assert_eq!(
+            otpauth_url("TomOS", "tom", "ABCD2345"),
+            "otpauth://totp/TomOS:tom?secret=ABCD2345&issuer=TomOS&algorithm=SHA1&digits=6&period=30"
+        );
+        // A display name with a space must not break the label.
+        assert!(otpauth_url("Tom OS", "a b", "X").contains("/Tom%20OS:a%20b?"));
+    }
+
+    #[test]
+    fn the_secret_file_is_the_format_the_pam_module_reads() {
+        let contents = file_contents("ABCD2345");
+        assert_eq!(contents.lines().next(), Some("ABCD2345"));
+        assert!(contents.contains("\" TOTP_AUTH"));
+        assert!(contents.contains("\" DISALLOW_REUSE"));
+        assert!(contents.contains("\" RATE_LIMIT 3 30"));
+    }
+
+    #[test]
+    fn the_home_directory_comes_from_passwd() {
+        let passwd = "root:x:0:0:root:/root:/bin/bash\ntom:x:1000:1000:Tom:/home/tom:/bin/bash\n";
+        assert_eq!(home_dir(passwd, "tom"), Some(PathBuf::from("/home/tom")));
+        assert_eq!(home_dir(passwd, "nobody-here"), None);
+    }
+
+    #[test]
+    fn wiring_is_judged_by_where_the_module_sits() {
+        let after = "[terminal]\n-auth optional pam_faildelay.so\n@include common-auth\nauth required pam_google_authenticator.so nullok\n-auth optional pam_gnome_keyring.so\n";
+        assert_eq!(pam_wiring(after), PamWiring::AfterPassword);
+
+        let before = "auth required pam_google_authenticator.so nullok\n@include common-auth\n";
+        assert_eq!(pam_wiring(before), PamWiring::BeforePassword);
+
+        // Commented out is not wired up.
+        let commented = "#auth required pam_google_authenticator.so nullok\n@include common-auth\n";
+        assert_eq!(pam_wiring(commented), PamWiring::Missing);
+
+        assert_eq!(pam_wiring(""), PamWiring::Missing);
+        assert_eq!(
+            pam_wiring("auth required pam_google_authenticator.so nullok\n"),
+            PamWiring::NoPasswordLine
+        );
+
+        // Fedora/RHEL pull the password in through password-auth.
+        let fedora = "auth       substack     password-auth\nauth       required     pam_google_authenticator.so nullok\n";
+        assert_eq!(pam_wiring(fedora), PamWiring::AfterPassword);
+
+        // Arch spells it `system-auth`.
+        let arch = "auth       required     pam_google_authenticator.so nullok\nauth       include      system-auth\n";
+        assert_eq!(pam_wiring(arch), PamWiring::BeforePassword);
+    }
+}
