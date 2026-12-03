@@ -5,7 +5,7 @@
 //!
 //! * [`config`]  – `/etc/tdm/greeter.conf` parsing
 //! * [`session`] – Wayland / X11 desktop-entry discovery
-//! * [`users`]   – human account discovery from `/etc/passwd`
+//! * [`users`]   – human account discovery through NSS, and SSSD domains
 //! * [`state`]   – remembered last user and session
 //! * [`greetd`]  – the greetd JSON IPC protocol and login conversation
 //! * [`power`]   – suspend / restart / shut down through logind and polkit
