@@ -90,11 +90,15 @@ impl State {
     }
 
     pub fn path() -> PathBuf {
-        std::env::var_os("TDM_STATE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_PATH))
+        std::env::var_os("TDM_STATE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_PATH))
     }
 
     pub fn load_from(path: &Path) -> Self {
-        fs::read_to_string(path).map(|c| Self::parse(&c)).unwrap_or_default()
+        fs::read_to_string(path)
+            .map(|c| Self::parse(&c))
+            .unwrap_or_default()
     }
 
     /// Atomically write the state file (write temp file, then rename).
@@ -126,7 +130,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tdm-state-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("state");
-        let state = State { last_user: Some("tom".into()), ..State::default() };
+        let state = State {
+            last_user: Some("tom".into()),
+            ..State::default()
+        };
         state.save_to(&path).unwrap();
         assert_eq!(State::load_from(&path), state);
         fs::remove_dir_all(dir).unwrap();
@@ -134,7 +141,10 @@ mod tests {
 
     #[test]
     fn missing_file_is_empty_state() {
-        assert_eq!(State::load_from(Path::new("/nonexistent/tdm/state")), State::default());
+        assert_eq!(
+            State::load_from(Path::new("/nonexistent/tdm/state")),
+            State::default()
+        );
     }
 
     #[test]
@@ -148,7 +158,11 @@ mod tests {
             state.take_failed(),
             Some(("tom".to_owned(), "Tom OS (Hyprland)".to_owned()))
         );
-        assert_eq!(state.take_failed(), None, "the failure is reported only once");
+        assert_eq!(
+            state.take_failed(),
+            None,
+            "the failure is reported only once"
+        );
         // The last sign-in that did work is untouched.
         assert_eq!(state.last_session.as_deref(), Some("i3"));
     }

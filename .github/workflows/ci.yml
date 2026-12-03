@@ -14,7 +14,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libgtk-4-dev pkg-config xvfb cage xinit policykit-1 dbus xdotool imagemagick python3
           rustup toolchain install stable --profile minimal
+          rustup component add rustfmt
           cargo --version
+      - name: Formatting
+        # Minimal toolchains do not ship rustfmt, hence the component above.
+        run: cargo fmt --all -- --check
       - name: Test
         run: cargo test --release --locked
       - name: Build
@@ -60,7 +64,7 @@ jobs:
           grep -q 'safe mode' supervisor.log
           grep -q 'tomos-dm previous' supervisor.log
           test -s /tmp/tdm-sup/greeter.log
-      - name: The supervisor keeps the layout, the output and the screen reader, and falls back to X11
+      - name: The supervisor keeps the layout, the output and the screen reader, falls back to X11, and ignores them in safe mode
         run: |
           work=$(mktemp -d)
           mkdir -p "$work/bin" "$work/state"
@@ -83,6 +87,28 @@ jobs:
           test -s "$work/orca.txt"
           grep -q 'trying the login screen on X11' "$work/supervisor.log"
           grep -q '^xinit: /bin/true' "$work/calls.txt"
+
+          # Safe mode tells the greeter to ignore greeter.conf, so the kiosk
+          # must ignore it too: a monitor name cage cannot find is exactly
+          # what could keep the login screen from starting in the one mode
+          # that is meant to recover from a bad setting.
+          safe=$(mktemp -d)
+          mkdir -p "$safe/bin" "$safe/state"
+          printf '#!/bin/sh\ncase "$*" in *--safe-mode*) mode=safe ;; *) mode=normal ;; esac\necho "cage $mode: $*" >> "$TDM_TEST_DIR/calls.txt"\nenv | grep -E "^XKB_DEFAULT" >> "$TDM_TEST_DIR/xkb-$mode.txt" 2>/dev/null || true\nexit 1\n' > "$safe/bin/cage"
+          chmod +x "$safe/bin/cage"
+          printf 'keyboard_layout = us:intl\noutput = HDMI-9\naccessibility = true\n' > "$safe/greeter.conf"
+          PATH="$safe/bin:$PATH" TDM_TEST_DIR=$safe TDM_CAGE=$safe/bin/cage \
+          TDM_CONFIG=$safe/greeter.conf TDM_GREETER=/bin/true TDM_STATE=$safe/state \
+          TDM_FAST_FAIL=0 TDM_FAILS_BEFORE_SAFE=1 TDM_FAILS_BEFORE_SLOW=99 TDM_FAILS_BEFORE_X11=999 \
+          TDM_DELAY=0 TDM_DELAY_SAFE=0 TDM_DELAY_SLOW=0 \
+            timeout 3 ./data/tdm-session 2> "$safe/supervisor.log" || true
+          grep -q 'safe mode' "$safe/supervisor.log"
+          grep -q '^cage normal: -s -m HDMI-9' "$safe/calls.txt"
+          grep -q '^cage safe: -s -m last' "$safe/calls.txt"
+          # The layout was passed once, while the configured output was used...
+          test -s "$safe/xkb-normal.txt"
+          # ...and neither survives into safe mode.
+          ! test -s "$safe/xkb-safe.txt"
 
       - name: The commands the greeter calls exist (systemd drift)
         run: scripts/check-commands.sh --strict

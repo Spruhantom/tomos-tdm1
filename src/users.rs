@@ -35,7 +35,11 @@ pub fn parse_passwd(contents: &str) -> Vec<User> {
             let gecos = fields[4].split(',').next().unwrap_or("").trim();
             Some(User {
                 name: fields[0].to_owned(),
-                display_name: if gecos.is_empty() { fields[0].to_owned() } else { gecos.to_owned() },
+                display_name: if gecos.is_empty() {
+                    fields[0].to_owned()
+                } else {
+                    gecos.to_owned()
+                },
                 uid,
             })
         })
@@ -46,7 +50,9 @@ pub fn parse_passwd(contents: &str) -> Vec<User> {
 }
 
 pub fn discover_users() -> Vec<User> {
-    fs::read_to_string("/etc/passwd").map(|c| parse_passwd(&c)).unwrap_or_default()
+    fs::read_to_string("/etc/passwd")
+        .map(|c| parse_passwd(&c))
+        .unwrap_or_default()
 }
 
 /// Validate a typed username before sending it to greetd.

@@ -11,8 +11,13 @@ fn main() {
         username: args[0].clone(),
         password: args[1].clone(),
         command: args[2..].to_vec(),
-        env: vec!["XDG_SESSION_TYPE=wayland".into(), "XDG_SESSION_DESKTOP=tomos".into()],
+        env: vec![
+            "XDG_SESSION_TYPE=wayland".into(),
+            "XDG_SESSION_DESKTOP=tomos".into(),
+        ],
     };
     tdm::greetd::login(&socket, req, &etx, &rrx);
-    for e in erx.try_iter() { eprintln!("probe event: {e:?}"); }
+    for e in erx.try_iter() {
+        eprintln!("probe event: {e:?}");
+    }
 }

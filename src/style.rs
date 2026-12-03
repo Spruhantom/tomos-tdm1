@@ -63,7 +63,11 @@ pub fn scale_css(css: &str, scale: f64) -> String {
 
         // A digit that continues a word or a hex colour is not a length:
         // ".x2px" and "#a1px" are names, not sizes.
-        let previous = if start == 0 { ' ' } else { characters[start - 1] };
+        let previous = if start == 0 {
+            ' '
+        } else {
+            characters[start - 1]
+        };
         let inside_word = previous.is_ascii_alphanumeric() || previous == '_' || previous == '#';
 
         if !inside_word
@@ -112,7 +116,10 @@ mod tests {
     #[test]
     fn rounds_to_whole_pixels() {
         // 11 * 1.5 = 16.5
-        assert_eq!(scale_css(".a { font-size: 11px; }", 1.5), ".a { font-size: 17px; }");
+        assert_eq!(
+            scale_css(".a { font-size: 11px; }", 1.5),
+            ".a { font-size: 17px; }"
+        );
         // 999 * 1.25 = 1248.75
         assert_eq!(
             scale_css("button { border-radius: 999px; }", 1.25),
@@ -122,8 +129,14 @@ mod tests {
 
     #[test]
     fn keeps_thin_borders_visible_when_shrinking() {
-        assert_eq!(scale_css(".a { border: 1px solid; }", 0.75), ".a { border: 1px solid; }");
-        assert_eq!(scale_css(".a { outline-offset: 2px; }", 0.75), ".a { outline-offset: 2px; }");
+        assert_eq!(
+            scale_css(".a { border: 1px solid; }", 0.75),
+            ".a { border: 1px solid; }"
+        );
+        assert_eq!(
+            scale_css(".a { outline-offset: 2px; }", 0.75),
+            ".a { outline-offset: 2px; }"
+        );
     }
 
     #[test]
@@ -142,7 +155,10 @@ mod tests {
 
     #[test]
     fn scales_negative_lengths() {
-        assert_eq!(scale_css(".a { margin: -2px; }", 2.0), ".a { margin: -4px; }");
+        assert_eq!(
+            scale_css(".a { margin: -2px; }", 2.0),
+            ".a { margin: -4px; }"
+        );
     }
 
     #[test]

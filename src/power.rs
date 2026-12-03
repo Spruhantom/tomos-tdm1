@@ -86,10 +86,17 @@ impl Action {
 /// The commands to try, in order: `systemctl` by absolute path, then by name,
 /// then the same for `loginctl`.
 pub fn candidates(action: Action) -> Vec<(String, Vec<String>)> {
-    ["/usr/bin/systemctl", "/bin/systemctl", "systemctl", "/usr/bin/loginctl", "/bin/loginctl", "loginctl"]
-        .iter()
-        .map(|program| ((*program).to_owned(), action.args()))
-        .collect()
+    [
+        "/usr/bin/systemctl",
+        "/bin/systemctl",
+        "systemctl",
+        "/usr/bin/loginctl",
+        "/bin/loginctl",
+        "loginctl",
+    ]
+    .iter()
+    .map(|program| ((*program).to_owned(), action.args()))
+    .collect()
 }
 
 /// What polkit would do with this request right now.
@@ -159,7 +166,10 @@ pub fn perform(action: Action) -> Outcome {
     for (program, args) in candidates(action) {
         match Command::new(&program).args(&args).output() {
             Ok(output) if output.status.success() => {
-                return Outcome { success: true, detail: String::new() };
+                return Outcome {
+                    success: true,
+                    detail: String::new(),
+                };
             }
             Ok(output) => {
                 return Outcome {
@@ -173,13 +183,19 @@ pub fn perform(action: Action) -> Outcome {
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(program),
             Err(error) => {
-                return Outcome { success: false, detail: format!("{program}: {error}") };
+                return Outcome {
+                    success: false,
+                    detail: format!("{program}: {error}"),
+                };
             }
         }
     }
     Outcome {
         success: false,
-        detail: format!("no systemctl or loginctl could be started (tried {})", missing.join(", ")),
+        detail: format!(
+            "no systemctl or loginctl could be started (tried {})",
+            missing.join(", ")
+        ),
     }
 }
 
@@ -192,7 +208,10 @@ mod tests {
         assert_eq!(Action::PowerOff.verb(), "poweroff");
         assert_eq!(Action::Reboot.verb(), "reboot");
         assert_eq!(Action::Suspend.verb(), "suspend");
-        assert_eq!(Action::PowerOff.polkit_action(), "org.freedesktop.login1.power-off");
+        assert_eq!(
+            Action::PowerOff.polkit_action(),
+            "org.freedesktop.login1.power-off"
+        );
         assert_eq!(Action::PowerOff.label(), "Shut down");
     }
 
@@ -203,8 +222,14 @@ mod tests {
         let candidates = candidates(Action::PowerOff);
         assert_eq!(candidates[0].0, "/usr/bin/systemctl");
         assert_eq!(candidates[0].1, ["--no-ask-password", "poweroff"]);
-        let first_loginctl = candidates.iter().position(|(p, _)| p.contains("loginctl")).unwrap();
-        let last_systemctl = candidates.iter().rposition(|(p, _)| p.contains("systemctl")).unwrap();
+        let first_loginctl = candidates
+            .iter()
+            .position(|(p, _)| p.contains("loginctl"))
+            .unwrap();
+        let last_systemctl = candidates
+            .iter()
+            .rposition(|(p, _)| p.contains("systemctl"))
+            .unwrap();
         assert!(last_systemctl < first_loginctl);
     }
 
@@ -222,7 +247,10 @@ mod tests {
     #[test]
     fn failure_reports_the_tools_own_reason() {
         let detail = describe_failure("loginctl", Some(1), "Unknown command verb 'poweroff'.\n");
-        assert_eq!(detail, "Unknown command verb 'poweroff'. (loginctl exited with 1)");
+        assert_eq!(
+            detail,
+            "Unknown command verb 'poweroff'. (loginctl exited with 1)"
+        );
         assert_eq!(
             describe_failure("systemctl", Some(1), "\n  Access denied\n"),
             "Access denied (systemctl exited with 1)"
@@ -237,7 +265,11 @@ mod tests {
     fn reads_polkat_verdicts_from_pkcheck() {
         assert_eq!(Auth::from_pkcheck(Some(0)), Auth::Allowed);
         assert_eq!(Auth::from_pkcheck(Some(1)), Auth::Denied);
-        assert_eq!(Auth::from_pkcheck(Some(2)), Auth::Denied, "challenge = nobody can answer");
+        assert_eq!(
+            Auth::from_pkcheck(Some(2)),
+            Auth::Denied,
+            "challenge = nobody can answer"
+        );
         assert_eq!(Auth::from_pkcheck(Some(3)), Auth::Unknown);
         assert_eq!(Auth::from_pkcheck(None), Auth::Unknown);
     }
