@@ -34,7 +34,7 @@ You can preview changes in a window on your own desktop without logging out (see
 | `default_session` | first Tom OS session | Desktop picked the first time, by its menu name, e.g. `Tom OS (Hyprland)` |
 | `default_user` | not set | Account picked the first time, e.g. `tom` |
 | `remember` | `true` | Remember the last user and desktop (kept in `/var/lib/tdm/state`, never passwords) |
-| `show_users` | `true` | `true`: choose from a list of accounts. `false`: type the username instead |
+| `show_users` | `true` | `true`: choose from a list of accounts, or type a name (which overrides the list). `false`: type the username instead |
 | `show_power` | `true` | Show the Suspend / Restart / Shut down buttons |
 | `blank_after` | `0` | Black the screen after this many idle seconds (any key or mouse movement wakes it). `0` keeps it lit |
 | `accessibility` | `false` | Run the login screen inside a session bus with GTK's at-spi bridge enabled, and start Orca if it is installed |

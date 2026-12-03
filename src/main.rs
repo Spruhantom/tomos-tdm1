@@ -422,6 +422,27 @@ fn run() -> Result<(), String> {
                     config.output.clone()
                 }
             );
+            // Where the names in the picker come from: a directory only lists
+            // its accounts when it is told to, so say which case this is.
+            let domains = tdm::users::sssd_domains();
+            out!(
+                "NSS/SSSD domain:           {}",
+                if domains.is_empty() {
+                    "none (local accounts only)".to_owned()
+                } else {
+                    domains
+                        .iter()
+                        .map(|domain| {
+                            if domain.enumerate {
+                                format!("{} (enumerate on)", domain.name)
+                            } else {
+                                format!("{} (enumerate off: type the name)", domain.name)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            );
             // PAM asks for the code, so the greeter cannot show this state:
             // what matters is whether the module and the stack agree.
             let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();

@@ -440,6 +440,20 @@ fn set_status(status: &gtk::Label, text: &str, kind: &str) {
     }
 }
 
+/// The account a sign-in would use: a typed name wins over the picker, because
+/// typing one is the deliberate act. A directory account that is not listed is
+/// reached exactly this way.
+fn chosen_username(show_users: bool, picked: Option<&User>, typed: &str) -> String {
+    let typed = typed.trim();
+    if show_users && !typed.is_empty() {
+        return typed.to_owned();
+    }
+    match picked {
+        Some(user) if show_users => user.name.clone(),
+        _ => typed.to_owned(),
+    }
+}
+
 // ───────────────────────────── UI ─────────────────────────────
 
 struct Ui {
@@ -471,10 +485,11 @@ struct Ui {
 impl Ui {
     fn selected_username(&self) -> String {
         let idx = self.user_dropdown.selected() as usize;
-        match self.users.get(idx) {
-            Some(user) if self.config.show_users => user.name.clone(),
-            _ => self.username.text().trim().to_owned(),
-        }
+        chosen_username(
+            self.config.show_users,
+            self.users.get(idx),
+            &self.username.text(),
+        )
     }
 
     fn other_user_selected(&self) -> bool {
@@ -1168,20 +1183,35 @@ fn build(app: &gtk::Application, safe: bool) {
         watchdog: RefCell::new(None),
     });
 
-    // Show the typed-username entry only for "Other user…"
+    // The username entry stays visible under the picker, so an account the list
+    // does not show can just be typed. Choosing from the list clears it: then
+    // the list decides.
     let sync_other = {
         let ui = ui.clone();
         move || {
-            let other = ui.other_user_selected();
-            ui.username.set_visible(other);
-            if other {
+            if ui.other_user_selected() {
                 ui.username.grab_focus();
             } else {
+                if !ui.username.text().is_empty() {
+                    ui.username.set_text("");
+                }
                 ui.password.grab_focus();
             }
         }
     };
     sync_other();
+    {
+        // Typing switches the picker to "Other user…", so the list never shows
+        // an account the screen is not about to use.
+        let ui2 = ui.clone();
+        ui.username.connect_changed(move |_| {
+            let typed = !ui2.username.text().trim().is_empty();
+            let other = ui2.users.len() as u32;
+            if typed && ui2.config.show_users && ui2.user_dropdown.selected() != other {
+                ui2.user_dropdown.set_selected(other);
+            }
+        });
+    }
     {
         let sync_other = sync_other.clone();
         ui.user_dropdown
@@ -1378,6 +1408,29 @@ mod tests {
         assert!(!css.contains("font-size: 36px"));
         // Colours must survive unchanged.
         assert!(css.contains("#ff2d96") && css.contains("#00f0ff"));
+    }
+
+    fn account(name: &str) -> User {
+        User {
+            name: name.to_owned(),
+            display_name: name.to_owned(),
+            uid: 1000,
+        }
+    }
+
+    #[test]
+    fn a_typed_name_beats_the_picker() {
+        let tom = account("tom");
+        assert_eq!(chosen_username(true, Some(&tom), "alice"), "alice");
+        assert_eq!(chosen_username(true, Some(&tom), "  alice "), "alice");
+        // Nothing typed: the picker decides.
+        assert_eq!(chosen_username(true, Some(&tom), ""), "tom");
+        assert_eq!(chosen_username(true, Some(&tom), "   "), "tom");
+        // No account picked ("Other user…"): whatever is typed.
+        assert_eq!(chosen_username(true, None, "alice"), "alice");
+        // The picker is off entirely.
+        assert_eq!(chosen_username(false, Some(&tom), "alice"), "alice");
+        assert_eq!(chosen_username(false, None, ""), "");
     }
 
     fn blocking(findings: &[Finding]) -> Vec<&str> {
