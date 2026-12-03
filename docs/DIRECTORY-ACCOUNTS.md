@@ -10,7 +10,13 @@ PAM stack asks the directory's module.
 The user picker is built from `getent passwd`, which goes through
 `/etc/nsswitch.conf`: the local files plus whatever follows them (`sss`,
 `winbind`, `ldap`). `tdm list-users` prints exactly what the login screen will
-offer.
+offer, with the accounts that only the directory knows marked as such:
+
+```
+$ tdm list-users
+1000   tom              tom
+1234567890 alice            Alice Example (directory)
+```
 
 `tdm check` says whether a domain is configured at all:
 

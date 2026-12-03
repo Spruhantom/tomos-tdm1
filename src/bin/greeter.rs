@@ -1415,6 +1415,7 @@ mod tests {
             name: name.to_owned(),
             display_name: name.to_owned(),
             uid: 1000,
+            origin: users::Origin::Local,
         }
     }
 
