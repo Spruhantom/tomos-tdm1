@@ -4,6 +4,8 @@ on:
     tags: ["v*"]
 permissions:
   contents: write
+  # `gh workflow run` below dispatches another workflow.
+  actions: write
 jobs:
   release:
     runs-on: ubuntu-24.04
@@ -39,3 +41,10 @@ jobs:
             fi
           fi
           gh release upload "$tag" dist/tdm-x86_64-linux.tar.gz dist/tdm-x86_64-linux.tar.gz.sha256 --clobber
+
+          # A release created with the default token does not start other
+          # workflows, so `on: release` in oneliner.yml never fires for it.
+          # workflow_dispatch is exempt from that rule: ask for the install
+          # test explicitly, on the default branch whose install.sh it uses.
+          gh workflow run oneliner.yml
+          echo "install test: https://github.com/${GITHUB_REPOSITORY}/actions/workflows/oneliner.yml"
