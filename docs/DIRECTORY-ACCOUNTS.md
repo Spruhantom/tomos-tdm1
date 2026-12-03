@@ -140,6 +140,15 @@ works the same way; `tdm 2fa status` reports the code prompt only for
 `pam_google_authenticator`. See [Two-factor sign-in](TWO-FACTOR.md) for the
 local case.
 
+`tdm check` counts enrolled accounts through the same NSS lookup as the picker,
+so a directory account whose home holds the secret is listed there too. When a
+domain is configured and no local account is enrolled, its line says so instead
+of claiming nothing is enrolled:
+
+```
+Second factor:             none local; directory accounts use their server token
+```
+
 ## When a domain account cannot sign in
 
 ```sh
