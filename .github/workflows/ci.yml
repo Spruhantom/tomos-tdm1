@@ -244,6 +244,25 @@ jobs:
           grep -q '/usr/bin/tdm-session' /etc/greetd/config.toml
           tdm migrate | grep -q 'nothing to do'
 
+  pam:
+    # The second factor is checked by PAM, not by TDM, so only the real module
+    # can say whether the secret file works — and whether a stale code is
+    # refused. Unit tests pin the format; this pins the behaviour.
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: tdm-x86_64-linux, path: artifact }
+      - name: The real PAM module and pamtester
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpam-google-authenticator pamtester python3
+          tar -xzf artifact/tdm-x86_64-linux.tar.gz -C artifact
+          artifact/tdm-x86_64-linux/tdm --version
+      - name: The right code signs in, a stale, wrong or reused one does not
+        run: sudo TDM_CLI=$PWD/artifact/tdm-x86_64-linux/tdm scripts/pam-test.sh
+
   from-source:
     # Ubuntu 24.04's own Rust is too old, so this also tests the rustup fallback
     runs-on: ubuntu-24.04

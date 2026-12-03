@@ -607,7 +607,15 @@ impl Ui {
                 self.signin.set_sensitive(true);
                 self.signin.set_label("CONTINUE");
                 set_status(&self.status, &message, "busy");
-                self.extra.grab_focus();
+                // The field was only just made visible: GTK cannot focus a
+                // widget that is not mapped yet, so focusing it here would be a
+                // no-op and the typed code would land in the password field.
+                let weak = Rc::downgrade(self);
+                glib::idle_add_local_once(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.extra.grab_focus();
+                    }
+                });
             }
             Event::Info(message) => set_status(&self.status, &message, "busy"),
             Event::Starting => {

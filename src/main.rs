@@ -614,24 +614,31 @@ fn twofa_command() -> Result<(), String> {
 
 /// Write the secret where the PAM module reads it, readable by its owner only.
 fn write_secret_file(path: &std::path::Path, secret: &str, user: &str) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     std::fs::write(path, twofa::file_contents(secret))
         .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
         .map_err(|error| format!("cannot restrict {}: {error}", path.display()))?;
-    // Under sudo the file is root's; the module wants it to belong to the
-    // account, and only that account may read it.
-    if let Ok(sudo_user) = env::var("SUDO_USER") {
-        if sudo_user == user && sudo_user != "root" {
-            let owned = std::process::Command::new("chown")
+    // pam_google_authenticator refuses a secret file that belongs to somebody
+    // else, and it runs as the account it authenticates, so the file has to
+    // belong to that account. Enrolling another user (sudo tdm 2fa enable
+    // alice, or plain root) writes it as root; hand it over. Run as the user
+    // themselves, the owner is already right and nothing happens here.
+    let owner = std::fs::metadata(path).map(|meta| meta.uid()).ok();
+    let wanted = std::fs::read_to_string("/etc/passwd")
+        .ok()
+        .and_then(|passwd| twofa::uid_of(&passwd, user));
+    if let (Some(owner), Some(wanted)) = (owner, wanted) {
+        if owner != wanted {
+            let handed_over = std::process::Command::new("chown")
                 .arg(format!("{user}:"))
                 .arg(path)
                 .status()
                 .map(|status| status.success())
                 .unwrap_or(false);
-            if !owned {
+            if !handed_over {
                 eprintln!(
-                    "warning: {} is owned by root; run 'sudo chown {user}: {}'",
+                    "warning: {} belongs to uid {owner}, not {user}; run 'sudo chown {user}: {}'",
                     path.display(),
                     path.display()
                 );
@@ -707,7 +714,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tdm-2fa-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(tdm::twofa::SECRET_FILE);
-        write_secret_file(&path, "ABCD2345", "tom").unwrap();
+        write_secret_file(&path, "ABCD2345", "tdm-test-no-such-account").unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "the secret must not be world-readable");
         let contents = std::fs::read_to_string(&path).unwrap();
