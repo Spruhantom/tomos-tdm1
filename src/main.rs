@@ -307,8 +307,16 @@ fn run() -> Result<(), String> {
             }
         }
         "list-users" | "users" => {
+            // Where each account comes from is part of what the picker will
+            // offer: a directory account cannot be enrolled here.
             for user in discover_users() {
-                out!("{:<6} {:<16} {}", user.uid, user.name, user.display_name);
+                out!(
+                    "{:<6} {:<16} {}{}",
+                    user.uid,
+                    user.name,
+                    user.display_name,
+                    user.origin.note()
+                );
             }
         }
         "config" => out!("{:#?}", Config::load()),

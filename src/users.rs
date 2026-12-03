@@ -14,6 +14,28 @@ pub struct User {
     pub name: String,
     pub display_name: String,
     pub uid: u32,
+    /// Which side of `/etc/passwd` the account is on.
+    pub origin: Origin,
+}
+
+/// Where an account the picker offers comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Listed in `/etc/passwd` on this machine.
+    Local,
+    /// Only the directory knows it: SSSD, winbind or nss-ldap.
+    Directory,
+}
+
+impl Origin {
+    /// What `tdm list-users` adds after the account, so the origin of a name
+    /// in the picker is visible without cross-reading `tdm check`.
+    pub fn note(&self) -> &'static str {
+        match self {
+            Origin::Local => "",
+            Origin::Directory => " (directory)",
+        }
+    }
 }
 
 /// An SSSD domain, from the `[domain/NAME]` sections of `/etc/sssd/sssd.conf`.
@@ -73,6 +95,9 @@ pub fn parse_passwd(contents: &str) -> Vec<User> {
                     gecos.to_owned()
                 },
                 uid,
+                // Everything in one `/etc/passwd`-formatted text is treated
+                // as local until `from_sources` knows better.
+                origin: Origin::Local,
             })
         })
         .collect();
@@ -182,11 +207,33 @@ fn run_with_timeout(program: &str, args: &[&str], limit: Duration) -> Lookup {
 
 /// The NSS view when there is one, `/etc/passwd` otherwise — a host whose NSS
 /// setup is broken still gets its local accounts.
+///
+/// Accounts that `/etc/passwd` does not mention are marked as the directory's,
+/// which is what `tdm list-users` prints and what stops a directory account
+/// from looking like one `tdm 2fa enable` could enroll.
 pub fn from_sources(nss: Option<&str>, local: &str) -> Vec<User> {
     match nss {
-        Some(text) if !text.trim().is_empty() => parse_passwd(text),
+        Some(text) if !text.trim().is_empty() => {
+            let mut users = parse_passwd(text);
+            for user in &mut users {
+                user.origin = if local_account(local, &user.name) {
+                    Origin::Local
+                } else {
+                    Origin::Directory
+                };
+            }
+            users
+        }
         _ => parse_passwd(local),
     }
+}
+
+/// Whether `/etc/passwd`-formatted text lists `name`.
+pub fn local_account(local: &str, name: &str) -> bool {
+    local
+        .lines()
+        .filter_map(|line| line.split(':').next())
+        .any(|entry| entry == name)
 }
 
 /// What this process can learn about the SSSD domains on the machine.
@@ -414,6 +461,31 @@ mod tests {
         let names: Vec<_> = users.iter().map(|u| u.name.as_str()).collect();
         assert_eq!(names, ["tom", "guest", "alice"]);
         assert_eq!(users[2].display_name, "Alice Example");
+    }
+
+    #[test]
+    fn list_users_marks_the_accounts_only_nss_knows() {
+        // What `tdm list-users` adds after each name: nothing for a local
+        // account, `(directory)` for one the local file does not mention.
+        let nss = format!(
+            "{PASSWD}alice:x:1234567890:1234567890:Alice Example:/home/example.test/alice:/bin/bash\n"
+        );
+        let notes: Vec<(String, &'static str)> = from_sources(Some(&nss), PASSWD)
+            .iter()
+            .map(|user| (user.name.clone(), user.origin.note()))
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                ("tom".to_owned(), ""),
+                ("guest".to_owned(), ""),
+                ("alice".to_owned(), " (directory)")
+            ]
+        );
+        // Without NSS every account read is the local file's.
+        assert!(from_sources(None, PASSWD)
+            .iter()
+            .all(|user| user.origin == Origin::Local));
     }
 
     #[test]
