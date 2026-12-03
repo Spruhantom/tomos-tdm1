@@ -9,6 +9,11 @@ second factor into one more PAM prompt. The login screen already answers extra
 prompts, so it shows a code field as soon as PAM asks for one — there is
 nothing to configure in `/etc/tdm/greeter.conf`.
 
+`tdm 2fa` only manages local accounts: it writes the secret into the account's
+home directory. Directory accounts (IPA, LDAP, Kerberos) are enrolled on the
+server with an OTP token instead — see
+[Directory accounts](DIRECTORY-ACCOUNTS.md).
+
 ## 1. Install the PAM module
 
 It is not part of a default install; TDM only drives it.
