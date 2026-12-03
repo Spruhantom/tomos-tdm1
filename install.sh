@@ -126,8 +126,11 @@ if [ "$ACTION" = uninstall ]; then
     prev=$(as_root cat "$STATE_DIR/previous-dm" 2>/dev/null || true)
     if [ -n "$prev" ] && [ "$prev" != greetd.service ]; then
       as_root systemctl disable greetd.service >/dev/null 2>&1 || true
-      as_root systemctl enable --force "$prev" >/dev/null 2>&1 && info "Login screen switched back to $prev (next boot)" ||
+      if as_root systemctl enable --force "$prev" >/dev/null 2>&1; then
+        info "Login screen switched back to $prev (next boot)"
+      else
         warn "could not re-enable $prev - enable your login screen with: sudo systemctl enable --force <name>.service"
+      fi
     elif [ -z "$prev" ]; then
       warn "no previous login screen recorded; greetd is left enabled"
     fi
@@ -257,7 +260,9 @@ if [ -z "$GUSER" ]; then
     as_root useradd -r -M -d /var/lib/greetd -s /sbin/nologin "$GUSER"
 fi
 # Let the greeter use the GPU like other display managers do
-for grp in video render input; do getent group "$grp" >/dev/null 2>&1 && as_root usermod -aG "$grp" "$GUSER" 2>/dev/null || true; done
+for grp in video render input; do
+  if getent group "$grp" >/dev/null 2>&1; then as_root usermod -aG "$grp" "$GUSER" 2>/dev/null || true; fi
+done
 
 step "Installing TDM"
 as_root mkdir -p "$STATE_DIR"
@@ -331,7 +336,7 @@ fi
 put 644 "$SRC/data/wallpaper-eclipse.png" /usr/share/backgrounds/tomos/wallpaper-eclipse.png keep
 as_root sh -c "cat '$WORK/manifest' >> '$MANIFEST' && sort -u -o '$MANIFEST' '$MANIFEST'"
 
-command -v fc-cache >/dev/null 2>&1 && as_root fc-cache -f /usr/share/fonts/tdm >/dev/null 2>&1 || true
+if command -v fc-cache >/dev/null 2>&1; then as_root fc-cache -f /usr/share/fonts/tdm >/dev/null 2>&1 || true; fi
 if command -v systemd-tmpfiles >/dev/null 2>&1; then as_root systemd-tmpfiles --create /usr/lib/tmpfiles.d/tdm.conf || true
 else as_root install -d -m750 -o "$GUSER" -g "$(id -gn "$GUSER")" "$STATE_DIR"; fi
 info "greeter runs as: $GUSER"
@@ -363,7 +368,7 @@ if [ "$ENABLE" = 1 ]; then
       info "greetd is already your login screen - TDM will show at the next login"
     elif ask "Use TDM as your login screen from the next boot?${cur:+ (replaces $cur)}"; then
       as_root sh -c "printf '%s\n' '${cur:-}' > '$STATE_DIR/previous-dm'"
-      [ -n "$cur" ] && as_root systemctl disable "$cur" >/dev/null 2>&1 || true
+      if [ -n "$cur" ]; then as_root systemctl disable "$cur" >/dev/null 2>&1 || true; fi
       as_root systemctl enable --force greetd.service >/dev/null 2>&1 || die "could not enable greetd.service"
       ok "TDM will be your login screen after a reboot${cur:+ (was $cur)}"
     else
