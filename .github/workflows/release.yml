@@ -88,5 +88,22 @@ jobs:
             gh release edit "$tag" --draft=false --latest=false
           fi
           echo "newest release tag: $newest"
+
+          # The release page answering is not the same as its assets being
+          # served: a just-published tarball 404s for about a minute. A
+          # release nobody can download must not leave this run green.
+          asset="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${tag}/tdm-x86_64-linux.tar.gz"
+          served=0 code=""
+          for attempt in $(seq 1 18); do
+            code=$(curl -sSL -o /dev/null -w '%{http_code}' --max-time 60 "$asset" || true)
+            if [ "$code" = 200 ]; then served=1; break; fi
+            echo "asset not served yet (HTTP ${code}) - attempt ${attempt}/18, retrying in 10s"
+            sleep 10
+          done
+          if [ "$served" != 1 ]; then
+            echo "::error::${asset} answers HTTP ${code} - the release is published but not downloadable"
+            exit 1
+          fi
+          echo "public asset downloadable: ${asset}"
           echo "install test passed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${run_id}"
           echo "published: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${tag}"
