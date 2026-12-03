@@ -172,15 +172,32 @@ binaries_work() {  # binaries_work DIR - LD_BIND_NOW makes a too-old GTK fail he
     GSK_RENDERER=cairo LD_BIND_NOW=1 "$1/tdm-greeter" --version >/dev/null 2>&1
 }
 
+fetch_release() {  # fetch_release URL DEST - a just-published asset 404s for a while
+  # curl's --retry does not retry a 404, and a release goes public a minute
+  # or so before its assets answer, so wait for 404 instead of falling back
+  # to a source build. 10 attempts of 10s is longer than that window has
+  # ever been measured at, and a release that is genuinely missing still
+  # ends in the source build it always did.
+  local url=$1 dest=$2 attempts=10 code
+  while :; do
+    code=$(curl -sSL --retry 3 -o "$dest" -w '%{http_code}' "$url" 2>/dev/null) || code=000
+    [ "$code" = 200 ] && return 0
+    [ "$code" = 404 ] || return 1
+    attempts=$((attempts - 1))
+    [ "$attempts" -gt 0 ] || return 1
+    info "the release is not public yet (HTTP 404) - retrying in 10s"
+    sleep 10
+  done
+}
+
 SRC=""   # directory with tdm, tdm-greeter, data/
 if [ "$FROM_SOURCE" = 0 ] && [ "$(uname -m)" = x86_64 ]; then
   step "Downloading TDM"
   tarball="$WORK/tdm.tar.gz"
   if [ -n "${TDM_TARBALL:-}" ]; then cp "$TDM_TARBALL" "$tarball"; cp "$TDM_TARBALL.sha256" "$tarball.sha256" 2>/dev/null || true
-  else
-    curl -fsSL --retry 3 -o "$tarball" "$RELEASE_URL/tdm-x86_64-linux.tar.gz" &&
-      curl -fsSL --retry 3 -o "$tarball.sha256" "$RELEASE_URL/tdm-x86_64-linux.tar.gz.sha256" || {
-        warn "no prebuilt release found - building from source instead"; rm -f "$tarball"; }
+  elif ! fetch_release "$RELEASE_URL/tdm-x86_64-linux.tar.gz" "$tarball" ||
+       ! fetch_release "$RELEASE_URL/tdm-x86_64-linux.tar.gz.sha256" "$tarball.sha256"; then
+    warn "no prebuilt release found - building from source instead"; rm -f "$tarball" "$tarball.sha256"
   fi
   if [ -f "$tarball" ]; then
     if [ -f "$tarball.sha256" ]; then
