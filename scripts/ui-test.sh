@@ -279,6 +279,25 @@ g=
 mock=
 sleep 1
 
+echo "=== Ctrl+Alt+Delete opens the typed-name row ==="
+TDM_CONFIG=$work/conf TDM_STATE=$work/state TDM_TRACE_UI=1 \
+  "$greeter" > "$work/other.log" 2>&1 &
+g=$!
+sleep 2
+grep -q 'hint: CTRL + ALT + DELETE' "$work/other.log" \
+  || { cat "$work/other.log"; echo "the card does not say Ctrl+Alt+Delete"; exit 1; }
+win=$(win_now)
+xdotool windowfocus "$win"
+xdotool key ctrl+alt+Delete
+sleep 1
+xdotool type --delay 30 'somebody'
+wait_for 'username: somebody' "$work/other.log" 10 \
+  || { cat "$work/other.log"; echo "Ctrl+Alt+Delete did not reach the name field"; exit 1; }
+echo "  the shortcut moves the keyboard to the name field"
+kill "$g" 2>/dev/null || true
+g=
+sleep 1
+
 echo "=== stuck_retry returns to the login screen instead of a dead end ==="
 printf 'stuck_retry = true\n' >> "$work/conf"
 python3 scripts/fake-greetd.py "$work/retry.sock" hang >> "$work/mock.log" 2>&1 &
