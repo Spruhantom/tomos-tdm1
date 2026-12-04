@@ -142,6 +142,7 @@ button.tdm-power:hover { color: @WARN@; border-color: @WARN@; box-shadow: @POWER
 .tdm-status.error { color: @ERROR@; font-weight: 800; }
 .tdm-status.busy { color: @ACCENT2@; }
 .tdm-caps { color: @WARN@; font-size: 12px; font-weight: 900; }
+.tdm-hint { color: @MUTED@; font-size: 12px; letter-spacing: 1px; }
 .tdm-footer { color: @MUTED@; font-size: 11px; letter-spacing: 2px; }
 .tdm-blank { background-color: #000000; }
 .tdm-blank-hint { color: #35353f; font-size: 13px; letter-spacing: 4px; }
@@ -493,6 +494,13 @@ fn add_directory_users(ui: &Ui, model: &gtk::StringList, arrived: &[User]) {
     timing("directory accounts added to the picker");
 }
 
+/// Whether a key press is the Ctrl+Alt+Delete the screen tells people about:
+/// it puts the picker on "Other user…", so any account can be typed in.
+fn other_user_shortcut(key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+    key == gdk::Key::Delete
+        && modifiers.contains(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK)
+}
+
 /// The account a sign-in would use: a typed name wins over the picker, because
 /// typing one is the deliberate act. A directory account that is not listed is
 /// reached exactly this way.
@@ -546,6 +554,17 @@ impl Ui {
             users.get(idx),
             &self.username.text(),
         )
+    }
+
+    /// Put the picker on "Other user…" and focus the name, so Ctrl+Alt+Delete
+    /// leads straight to typing any account. With no list there is nothing to
+    /// leave: the name field is already the only way in.
+    fn use_other_user(&self) {
+        let other = self.users.borrow().len() as u32;
+        if self.config.show_users && other > 0 {
+            self.user_dropdown.set_selected(other);
+        }
+        self.username.grab_focus();
     }
 
     fn other_user_selected(&self) -> bool {
@@ -1040,6 +1059,18 @@ fn build(app: &gtk::Application, safe: bool) {
         card.append(&user_dropdown);
     }
     card.append(&username);
+    // The shortcut only makes sense while there is a list to leave, so the
+    // line appears with the picker and nowhere else.
+    let other_hint = label(
+        "CTRL + ALT + DELETE  ·  sign in with any username",
+        "tdm-hint",
+    );
+    other_hint.set_halign(gtk::Align::Start);
+    other_hint.set_visible(show_picker);
+    card.append(&other_hint);
+    if show_picker && std::env::var_os("TDM_TRACE_UI").is_some() {
+        eprintln!("tdm-greeter: hint: {}", other_hint.text());
+    }
 
     let password = gtk::PasswordEntry::builder()
         .show_peek_icon(true)
@@ -1296,6 +1327,9 @@ fn build(app: &gtk::Application, safe: bool) {
         // an account the screen is not about to use.
         let ui2 = ui.clone();
         ui.username.connect_changed(move |_| {
+            if std::env::var_os("TDM_TRACE_UI").is_some() {
+                eprintln!("tdm-greeter: username: {}", ui2.username.text());
+            }
             let typed = !ui2.username.text().trim().is_empty();
             let other = ui2.users.borrow().len() as u32;
             if typed && ui2.config.show_users && ui2.user_dropdown.selected() != other {
@@ -1332,15 +1366,21 @@ fn build(app: &gtk::Application, safe: bool) {
         ui.cancel.connect_clicked(move |_| ui2.cancel_login());
     }
 
-    // Escape cancels a running sign-in
+    // Escape cancels a running sign-in; Ctrl+Alt+Delete switches the picker to
+    // the typed-name row. Capture phase, so it works whichever field has focus.
     let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     {
         let ui2 = ui.clone();
         let last = last_activity.clone();
         let blank = blank.clone();
-        keys.connect_key_pressed(move |_, key, _, _| {
+        keys.connect_key_pressed(move |_, key, _, state| {
             last.set(Instant::now());
             blank.set_visible(false);
+            if other_user_shortcut(key, state) && !ui2.busy.get() {
+                ui2.use_other_user();
+                return glib::Propagation::Stop;
+            }
             if key == gdk::Key::Escape && ui2.busy.get() {
                 ui2.cancel_login();
                 return glib::Propagation::Stop;
@@ -1454,6 +1494,21 @@ fn main() -> glib::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_alt_delete_is_the_other_user_shortcut() {
+        let both = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK;
+        assert!(other_user_shortcut(gdk::Key::Delete, both));
+        assert!(
+            !other_user_shortcut(gdk::Key::Delete, gdk::ModifierType::CONTROL_MASK),
+            "Ctrl+Delete belongs to the text field"
+        );
+        assert!(!other_user_shortcut(
+            gdk::Key::Delete,
+            gdk::ModifierType::empty()
+        ));
+        assert!(!other_user_shortcut(gdk::Key::BackSpace, both));
+    }
 
     #[test]
     fn every_theme_css_has_no_unreplaced_placeholders() {
