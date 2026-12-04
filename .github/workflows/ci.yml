@@ -69,6 +69,30 @@ jobs:
           grep -q 'safe mode' supervisor.log
           grep -q 'tomos-dm previous' supervisor.log
           test -s /tmp/tdm-sup/greeter.log
+      - name: The supervisor stands down when greetd accepted the sign-in
+        # A successful login looks exactly like a fast cage exit. The greeter
+        # leaves a marker first; if the supervisor ignores it it starts a
+        # second greeter on a seat greetd already took, which aborts and keeps
+        # the greeter's session alive while greetd waits to start the desktop.
+        run: |
+          work=$(mktemp -d)
+          mkdir -p "$work/state"
+          printf '#!/bin/sh\n: > "%s/state/signed-in"\nexit 1\n' "$work" > "$work/cage"
+          chmod +x "$work/cage"
+          TDM_CAGE=$work/cage TDM_GREETER=/bin/true TDM_STATE=$work/state TDM_DELAY=0 \
+            timeout 5 ./data/tdm-session 2> handover.log
+          cat handover.log
+          grep -q 'the sign-in was accepted' handover.log
+          test "$(grep -c 'starting the greeter' "$work/state/greeter.log")" = 1
+          test ! -e "$work/state/signed-in"
+          # A marker left by an earlier sign-in must not end a fresh screen.
+          mkdir -p "$work/stale"
+          : > "$work/stale/signed-in"
+          TDM_CAGE=/bin/false TDM_GREETER=/bin/true TDM_STATE=$work/stale \
+          TDM_FAST_FAIL=0 TDM_FAILS_BEFORE_SAFE=2 TDM_DELAY=0 TDM_DELAY_SAFE=0 \
+            timeout 3 ./data/tdm-session 2> stale.log || true
+          cat stale.log
+          grep -q 'safe mode' stale.log
       - name: The supervisor keeps the layout, the output and the screen reader, falls back to X11, and ignores them in safe mode
         run: |
           work=$(mktemp -d)

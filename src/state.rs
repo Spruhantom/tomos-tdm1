@@ -14,6 +14,33 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PATH: &str = "/var/lib/tdm/state";
 
+/// Marker left next to the state file when greetd accepts a sign-in.
+///
+/// The supervisor (`data/tdm-session`) looks for it after the kiosk exits:
+/// it means the login screen finished its job rather than crashed, so no
+/// second greeter may be started on a seat greetd has already taken.
+pub const HANDOVER_NAME: &str = "signed-in";
+
+/// Where the handover marker sits for a given state file.
+pub fn handover_path(state_path: &Path) -> PathBuf {
+    state_path.with_file_name(HANDOVER_NAME)
+}
+
+/// greetd accepted the sign-in: leave the marker for the supervisor.
+pub fn mark_signed_in(state_path: &Path) -> std::io::Result<()> {
+    fs::write(handover_path(state_path), b"")
+}
+
+/// Whether the greeter that just exited had a sign-in accepted.
+pub fn signed_in(state_path: &Path) -> bool {
+    handover_path(state_path).exists()
+}
+
+/// Forget the marker, once the supervisor has acted on it.
+pub fn clear_signed_in(state_path: &Path) {
+    let _ = fs::remove_file(handover_path(state_path));
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
     pub last_user: Option<String>,
@@ -186,6 +213,27 @@ mod tests {
             State::parse(&state.serialize()).take_failed(),
             Some(("tom".to_owned(), "i3".to_owned()))
         );
+    }
+
+    #[test]
+    fn the_handover_marker_sits_beside_the_state_file() {
+        assert_eq!(
+            handover_path(Path::new("/var/lib/tdm/state")),
+            PathBuf::from("/var/lib/tdm/signed-in")
+        );
+    }
+
+    #[test]
+    fn a_sign_in_is_marked_and_can_be_cleared() {
+        let dir = std::env::temp_dir().join(format!("tdm-handover-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let state = dir.join("state");
+        assert!(!signed_in(&state), "a fresh login screen has no handover");
+        mark_signed_in(&state).unwrap();
+        assert!(signed_in(&state));
+        clear_signed_in(&state);
+        assert!(!signed_in(&state));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
