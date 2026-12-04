@@ -109,8 +109,34 @@ pub fn parse_passwd(contents: &str) -> Vec<User> {
 /// The accounts to offer, as NSS reports them.
 pub fn discover_users() -> Vec<User> {
     let nss = nss_passwd();
-    let local = fs::read_to_string("/etc/passwd").unwrap_or_default();
+    let local = local_passwd();
     from_sources(nss.as_deref(), &local)
+}
+
+/// `/etc/passwd` as text, read once so that the accounts the directory reports
+/// later are compared against the same file the picker was drawn from.
+pub fn local_passwd() -> String {
+    fs::read_to_string("/etc/passwd").unwrap_or_default()
+}
+
+/// The accounts in `/etc/passwd`, without asking NSS.
+///
+/// The login screen draws its picker from this so the screen can appear at
+/// once: `getent` talks to a directory server, and one that has stopped
+/// answering would otherwise hold the sign-in screen for [`LOOKUP_TIMEOUT`].
+pub fn local_users() -> Vec<User> {
+    parse_passwd(&local_passwd())
+}
+
+/// The accounts only the directory knows, to add once its answer arrives.
+///
+/// Everything `/etc/passwd` lists is left out: the screen has already drawn
+/// those, so a late answer can only add rows, never reorder or rename one.
+pub fn directory_users(nss: Option<&str>, local: &str) -> Vec<User> {
+    from_sources(nss, local)
+        .into_iter()
+        .filter(|user| user.origin == Origin::Directory)
+        .collect()
 }
 
 /// How long an NSS lookup may take before TDM stops waiting for it.
@@ -461,6 +487,21 @@ mod tests {
         let names: Vec<_> = users.iter().map(|u| u.name.as_str()).collect();
         assert_eq!(names, ["tom", "guest", "alice"]);
         assert_eq!(users[2].display_name, "Alice Example");
+    }
+
+    #[test]
+    fn only_the_accounts_the_directory_adds_are_late_arrivals() {
+        let nss = format!(
+            "{PASSWD}alice:x:1234567890:1234567890:Alice Example:/home/example.test/alice:/bin/bash\n"
+        );
+        let late = directory_users(Some(&nss), PASSWD);
+        assert_eq!(late.len(), 1, "only the account /etc/passwd does not list");
+        assert_eq!(late[0].name, "alice");
+        assert_eq!(late[0].origin, Origin::Directory);
+        // A host without a directory, or one that did not answer, adds nothing:
+        // the screen keeps the local accounts it already drew.
+        assert!(directory_users(None, PASSWD).is_empty());
+        assert!(directory_users(Some(" \n"), PASSWD).is_empty());
     }
 
     #[test]
