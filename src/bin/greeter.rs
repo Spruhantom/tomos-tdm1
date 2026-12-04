@@ -4,7 +4,9 @@
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -353,13 +355,18 @@ fn check_mode() -> glib::ExitCode {
         .unwrap_or_else(|| PathBuf::from(tdm::config::DEFAULT_PATH));
     let config = Config::load();
     let (sessions, warnings) = session::discover_sessions(&config.session_dirs);
-    let findings = preflight(
+    let mut findings = preflight(
         &config,
         &path,
         explicit.is_some(),
         sessions.len(),
         Path::new(ICON_FONT),
     );
+    findings.extend(state_findings(
+        &State::path(),
+        state_account().as_ref(),
+        effective_uid(),
+    ));
 
     print_line(&format!(
         "tdm-greeter {} — checking the login screen",
@@ -389,6 +396,262 @@ fn check_mode() -> glib::ExitCode {
             "{failures} blocking problem(s): this setup would not give you a usable login screen."
         ));
         glib::ExitCode::FAILURE
+    }
+}
+
+// ──────────────── Can the greeter write its own state? ────────────────
+
+/// A local account, as far as the state-directory check cares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Account {
+    name: String,
+    uid: u32,
+    gid: u32,
+}
+
+/// The `user` line in greetd's config: the account greetd starts the greeter as.
+///
+/// greetd's file is TOML, but the single assignment wanted here does not justify
+/// a parser; read it the way `install.sh` does.
+fn greetd_user(contents: &str) -> Option<String> {
+    for line in contents.lines() {
+        let Some(rest) = line.trim().strip_prefix("user") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let name = rest.trim().trim_matches(['"', '\'']);
+        let valid = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+        if valid {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+/// Scan `/etc/passwd` for the first account `wanted` accepts.
+fn passwd(wanted: impl Fn(&str, u32, u32) -> bool) -> Option<Account> {
+    let text = std::fs::read_to_string("/etc/passwd").ok()?;
+    for line in text.lines() {
+        let mut fields = line.split(':');
+        let (Some(name), Some(_password), Some(uid), Some(gid)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let (Ok(uid), Ok(gid)) = (uid.parse::<u32>(), gid.parse::<u32>()) else {
+            continue;
+        };
+        if wanted(name, uid, gid) {
+            return Some(Account {
+                name: name.to_owned(),
+                uid,
+                gid,
+            });
+        }
+    }
+    None
+}
+
+fn local_account(name: &str) -> Option<Account> {
+    passwd(|candidate, _, _| candidate == name)
+}
+
+fn account_for_uid(uid: u32) -> Option<Account> {
+    passwd(|_, candidate, _| candidate == uid)
+}
+
+/// The account greetd starts the greeter as, found the way `install.sh` does.
+fn greeter_account() -> Option<Account> {
+    let configured = std::fs::read_to_string("/etc/greetd/config.toml")
+        .ok()
+        .and_then(|text| greetd_user(&text))
+        .and_then(|name| local_account(&name));
+    if configured.is_some() {
+        return configured;
+    }
+    ["_greetd", "greeter", "greetd"]
+        .iter()
+        .find_map(|name| local_account(name))
+}
+
+/// The uid this process actually runs as.
+fn effective_uid() -> Option<u32> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("Uid:"))?;
+    line.split_whitespace().nth(2)?.parse().ok()
+}
+
+/// The account that has to be able to write the state directory.
+///
+/// Normally greetd's greeter user. An explicit `TDM_STATE` is a local run
+/// (`TDM_STATE=/tmp/state tdm-greeter --check`), where the greeter is whoever
+/// started it, so that process's own account is the one to prove.
+fn state_account() -> Option<Account> {
+    if std::env::var_os("TDM_STATE").is_none() {
+        return greeter_account();
+    }
+    effective_uid().and_then(account_for_uid)
+}
+
+/// Create and remove a file in `dir`, as this process is now.
+fn write_probe(dir: &Path) -> Result<(), String> {
+    let path = dir.join(format!(".tdm-check.{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let attempt = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|file| file.sync_all());
+    let _ = std::fs::remove_file(&path);
+    attempt.map_err(|error| error.to_string())
+}
+
+/// The same probe for `runuser` to run as the greeter itself.
+const RUNUSER_PROBE: &str =
+    "t=\"$1/.tdm-check.$$\"; umask 077; : >\"$t\" || exit 1; rm -f \"$t\" || exit 1";
+
+/// Try the write as `account` through `runuser`.
+///
+/// A root `--check` (the installer's) must not test the directory with root's own
+/// permissions: root can write anywhere, which would pass the very setup this is
+/// meant to catch. `Err` means the probe could not be run at all, not that the
+/// directory is unwritable.
+fn probe_as(account: &Account, dir: &Path) -> Result<Result<(), String>, String> {
+    let output = Command::new("runuser")
+        .args([
+            "-u",
+            &account.name,
+            "--",
+            "/bin/sh",
+            "-c",
+            RUNUSER_PROBE,
+            "sh",
+        ])
+        .arg(dir)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return Ok(Ok(()));
+    }
+    let reason = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if reason.starts_with("runuser:") {
+        return Err(reason);
+    }
+    Ok(Err(if reason.is_empty() {
+        match output.status.code() {
+            Some(code) => format!("exit status {code}"),
+            None => "it was killed".to_owned(),
+        }
+    } else {
+        reason
+    }))
+}
+
+/// Whether `--check` may bless a login screen whose greeter cannot write its own
+/// state.
+///
+/// The marker that tells the supervisor a sign-in was accepted sits in the same
+/// directory as the remembered user, so a directory the greeter cannot write costs
+/// every sign-in its timing and loses the remembered user.
+fn state_findings(state_path: &Path, account: Option<&Account>, euid: Option<u32>) -> Vec<Finding> {
+    let dir = state_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("/var/lib/tdm"));
+    let shown = dir.display();
+    let Some(account) = account else {
+        return vec![finding(
+            Level::Warn,
+            format!("could not tell which account runs the greeter, so {shown} was not checked"),
+        )];
+    };
+    if !dir.is_dir() {
+        return vec![finding(
+            Level::Fail,
+            format!(
+                "no state directory {shown}: the greeter could not remember the last sign-in or mark one as accepted — run install.sh, or: systemd-tmpfiles --create /etc/tmpfiles.d/tdm.conf"
+            ),
+        )];
+    }
+
+    let writable = format!(
+        "state directory: {shown}, writable by {} (state file and sign-in marker)",
+        account.name
+    );
+    let refused = |reason: &str| {
+        vec![finding(
+            Level::Fail,
+            format!(
+                "{} cannot write {shown}: {reason}; sign-ins would not be marked and the remembered user would be lost — give {} a writable {shown}: run install.sh again, or chown {}: {shown}",
+                account.name, account.name, account.name
+            ),
+        )]
+    };
+
+    if euid == Some(account.uid) {
+        return match write_probe(dir) {
+            Ok(()) => vec![finding(Level::Ok, writable)],
+            Err(reason) => refused(&reason),
+        };
+    }
+    if euid == Some(0) {
+        match probe_as(account, dir) {
+            Ok(Ok(())) => return vec![finding(Level::Ok, writable)],
+            Ok(Err(reason)) => return refused(&reason),
+            // No usable runuser: fall back to what ownership and mode promise.
+            Err(_) => {}
+        }
+    }
+    ownership_finding(dir, account)
+}
+
+/// What ownership and mode promise the greeter, for the runs that cannot try the
+/// write itself (an unprivileged `--check`).
+fn ownership_finding(dir: &Path, account: &Account) -> Vec<Finding> {
+    let shown = dir.display();
+    let Ok(meta) = std::fs::metadata(dir) else {
+        return vec![finding(
+            Level::Warn,
+            format!("cannot read {shown}, so it was not checked"),
+        )];
+    };
+    let mode = meta.permissions().mode() & 0o777;
+    if permits(mode, meta.uid(), meta.gid(), account) {
+        return vec![finding(
+            Level::Ok,
+            format!(
+                "state directory: {shown}, owned by {} (mode {mode:04o}); the write itself was not tried — run --check as root to try it",
+                account.name
+            ),
+        )];
+    }
+    vec![finding(
+        Level::Fail,
+        format!(
+            "state directory {shown} is not writable by {} (owned by uid {}, mode {mode:04o}); sign-ins would not be marked and the remembered user would be lost — run install.sh again, or: chown {}: {shown} && chmod 750 {shown}",
+            account.name,
+            meta.uid(),
+            account.name
+        ),
+    )]
+}
+
+/// Whether a directory with `mode`, owned by `uid:gid`, lets `account` write.
+///
+/// Only the primary group counts: these are system accounts, and one with a
+/// supplementary group is not something `--check` can see without asking NSS.
+fn permits(mode: u32, uid: u32, gid: u32, account: &Account) -> bool {
+    if uid == account.uid {
+        mode & 0o200 != 0
+    } else if gid == account.gid {
+        mode & 0o020 != 0
+    } else {
+        mode & 0o002 != 0
     }
 }
 
@@ -1670,6 +1933,100 @@ mod tests {
         assert!(findings
             .iter()
             .any(|f| f.level == Level::Warn && f.message.contains("icon font missing")));
+    }
+
+    fn account_named(name: &str, uid: u32, gid: u32) -> Account {
+        Account {
+            name: name.to_owned(),
+            uid,
+            gid,
+        }
+    }
+
+    fn ready_account() -> Account {
+        let uid = effective_uid().expect("this process runs as some uid");
+        account_for_uid(uid).unwrap_or(account_named("me", uid, uid))
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tdm-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_greeter_user_comes_from_greets_own_config() {
+        let greetd = "[terminal]\nvt = 7\n\n[default_session]\ncommand = \"/usr/bin/tdm-session\"\nuser = \"_greetd\"\n";
+        assert_eq!(greetd_user(greetd).as_deref(), Some("_greetd"));
+        assert_eq!(greetd_user("[terminal]\nvt = 7\n"), None);
+        assert_eq!(
+            greetd_user("[default_session]\nusername = \"nobody\"\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_greeter_that_cannot_write_its_state_blocks_the_install() {
+        let dir = temp_dir("check-unwritable");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let me = ready_account();
+        let stranger = account_named("_greetd", me.uid + 1, me.gid + 1);
+        // euid is neither root nor the greeter: ownership and mode decide.
+        let findings = state_findings(&dir.join("state"), Some(&stranger), None);
+        assert!(
+            blocking(&findings)
+                .iter()
+                .any(|message| message.contains("not writable by _greetd")),
+            "{findings:?}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_writable_state_directory_passes_and_leaves_nothing_behind() {
+        let dir = temp_dir("check-writable");
+        let me = ready_account();
+        let findings = state_findings(&dir.join("state"), Some(&me), Some(me.uid));
+        assert_eq!(blocking(&findings), Vec::<&str>::new(), "{findings:?}");
+        assert!(findings[0].message.contains("writable by"), "{findings:?}");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(leftovers.is_empty(), "the probe left {leftovers:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_state_directory_blocks_the_install() {
+        let me = ready_account();
+        let findings = state_findings(Path::new("/nonexistent/tdm/state"), Some(&me), Some(me.uid));
+        assert!(
+            blocking(&findings)
+                .iter()
+                .any(|message| message.contains("no state directory")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_greeter_account_is_only_a_warning() {
+        let findings = state_findings(Path::new("/var/lib/tdm/state"), None, None);
+        assert!(blocking(&findings).is_empty(), "{findings:?}");
+        assert!(
+            findings[0].message.contains("could not tell"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn ownership_and_mode_decide_when_no_write_can_be_tried() {
+        let greeter = account_named("_greetd", 987, 987);
+        assert!(permits(0o750, 987, 987, &greeter), "owner, writable");
+        assert!(permits(0o770, 0, 987, &greeter), "group, writable");
+        assert!(permits(0o757, 0, 0, &greeter), "others, writable");
+        assert!(!permits(0o750, 0, 0, &greeter), "root-owned 0750");
+        assert!(!permits(0o555, 987, 987, &greeter), "owner, read-only");
     }
 
     #[test]
