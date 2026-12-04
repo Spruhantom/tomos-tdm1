@@ -85,7 +85,7 @@ jobs:
           TDM_CAGE=$work/cage TDM_GREETER=/bin/true TDM_STATE=$work/state TDM_DELAY=0 \
             timeout 5 ./data/tdm-session 2> handover.log
           cat handover.log
-          grep -q 'the sign-in was accepted' handover.log
+          grep -q 'standing down: the greeter left the sign-in marker' handover.log
           test "$(grep -c 'starting the greeter' "$work/state/greeter.log")" = 1
           test ! -e "$work/state/signed-in"
 
@@ -102,12 +102,31 @@ jobs:
             timeout 10 ./data/tdm-session 2> slow.log
           took=$(( $(date +%s%3N) - began ))
           cat slow.log
-          grep -q 'the sign-in was accepted' slow.log
+          grep -q 'standing down: the greeter left the sign-in marker' slow.log
           grep -q 'timing the kiosk exited' slow.log
           test "$took" -lt 3000 || {
             echo "standing down took ${took}ms for a 1s kiosk: it waited instead of standing down"
             exit 1
           }
+          # greetd ending the session says which signal did it, and consumes
+          # the marker: a marker left behind would otherwise outlive the
+          # session it belongs to.
+          mkdir -p "$work/term"
+          printf '#!/bin/sh\n: > "%s/term/signed-in"\nexec sleep 30\n' "$work" > "$work/term-cage"
+          chmod +x "$work/term-cage"
+          TDM_CAGE=$work/term-cage TDM_GREETER=/bin/true TDM_STATE=$work/term \
+            ./data/tdm-session 2> term.log &
+          sup=$!
+          sleep 1
+          test -e "$work/term/signed-in" || { echo "the test cage did not write its marker"; exit 1; }
+          kill -TERM "$sup"
+          if wait "$sup"; then status=0; else status=$?; fi
+          cat term.log
+          test "$status" -eq 0 || { echo "the supervisor exited $status on TERM, not 0"; exit 1; }
+          grep -q 'standing down: greetd sent SIGTERM' term.log \
+            || { echo "a TERM exit was not logged as one"; exit 1; }
+          test ! -e "$work/term/signed-in" || { echo "the marker outlived a TERM"; exit 1; }
+
           # A marker left by an earlier sign-in must not end a fresh screen.
           mkdir -p "$work/stale"
           : > "$work/stale/signed-in"

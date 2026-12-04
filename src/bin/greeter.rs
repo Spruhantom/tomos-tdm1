@@ -768,7 +768,12 @@ impl Ui {
                 // Leave the marker the crash supervisor reads, so it stands
                 // down instead of starting another greeter on a seat greetd
                 // has already taken.
-                let _ = state::mark_signed_in(&State::path());
+                // Without this marker the crash supervisor reads the exit as
+                // a crash and starts another greeter on a seat greetd has
+                // taken, so a write that fails has to be visible.
+                if let Err(error) = state::mark_signed_in(&State::path()) {
+                    eprintln!("tdm-greeter: cannot leave the sign-in marker: {error}");
+                }
                 set_status(
                     &self.status,
                     "Welcome to Tom OS — starting your desktop…",
