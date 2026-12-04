@@ -20,10 +20,14 @@ jobs:
         # Minimal toolchains do not ship rustfmt, hence the component above.
         run: cargo fmt --all -- --check
       - name: Shellcheck
-        # The installer is the only script a user pipes straight into bash.
+        # The installer is the one script a user pipes straight into bash, and
+        # the supervisor runs before anyone can log in: a syntax error there is
+        # a login screen that never appears, so both are checked here.
         run: |
           shellcheck --version
           shellcheck install.sh
+          sh -n data/tdm-session
+          shellcheck data/tdm-session
       - name: Test
         run: cargo test --release --locked
       - name: Build

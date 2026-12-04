@@ -41,15 +41,14 @@ the greeter user (`runuser -u _greetd`), or check owner and mode rather than
 attempting the write. Cheap, and it turns a silent privilege problem into a FAIL
 line before the machine depends on it.
 
-## 3. Shellcheck the supervisor, not just the installer
+## 3. Shellcheck the supervisor, not just the installer — done
 
-CI installs shellcheck and runs it on `install.sh` only. `data/tdm-session` is the
-one script whose syntax error takes the entire login path down: greetd restarts it
-into a loop, with no login screen and no message. Add
-`shellcheck data/tdm-session scripts/*.sh` and `sh -n` to the existing step. The
-file already carries `# shellcheck disable=` comments, so it was written with this
-in mind; the check just never got wired up. Near-zero cost, asymmetric blast
-radius.
+`data/tdm-session` is the one script whose syntax error takes the entire login
+path down: greetd restarts it into a loop, with no login screen and no message.
+CI now runs `sh -n data/tdm-session` and `shellcheck data/tdm-session` beside the
+installer. Shellcheck's single finding was SC2016 on the kiosk script that is
+deliberately single-quoted for the inner `sh`, so that line carries a scoped
+disable in the style the file already used.
 
 ## 4. Stop collapsing every auth failure into "Wrong username or password."
 
