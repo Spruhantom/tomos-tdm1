@@ -19,6 +19,8 @@ GREETER=${TDM_GREETER:-/usr/bin/tdm-greeter}
 CAGE=${TDM_CAGE:-cage}
 STATE_DIR=${TDM_STATE:-/var/lib/tdm}
 LOG="$STATE_DIR/greeter.log"
+# Left by the greeter when greetd accepts a sign-in; see the loop below.
+HANDOVER="$STATE_DIR/signed-in"
 
 # A run shorter than this counts as a crash rather than a finished login.
 FAST_FAIL=${TDM_FAST_FAIL:-10}
@@ -51,6 +53,9 @@ if ! ( : >>"$LOG" ) 2>/dev/null; then
   LOG=""
   log "cannot write $STATE_DIR/greeter.log; continuing without a crash log"
 fi
+
+# A marker left behind by an earlier sign-in must not end this login screen.
+rm -f "$HANDOVER" 2>/dev/null || true
 
 # Accessibility: the greetd command switches GTK's at-spi bridge off for
 # speed, and at-spi needs a session bus. With `accessibility = true` the whole
@@ -187,6 +192,17 @@ while :; do
   fi
   status=$?
   elapsed=$(( $(date +%s) - started ))
+
+  # greetd accepted a sign-in: the greeter wrote the marker and let go. This
+  # login screen is finished, not crashed, so do not start another one - a
+  # second cage would only abort on a seat greetd has already taken, and that
+  # futile restart is what kept the greeter's session alive for seconds while
+  # greetd waited for it before starting the desktop.
+  if [ -e "$HANDOVER" ]; then
+    rm -f "$HANDOVER" 2>/dev/null || true
+    log "the sign-in was accepted; standing down"
+    exit 0
+  fi
 
   if [ "$status" -eq 0 ] && [ "$elapsed" -ge "$FAST_FAIL" ]; then
     [ "$stage" -ne 0 ] && log "the login screen works again; leaving safe mode"

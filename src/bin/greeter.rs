@@ -14,7 +14,7 @@ use tdm::greetd::{self, Event, LoginRequest, Reply};
 use tdm::i18n::t;
 use tdm::power::{self, Action};
 use tdm::session::{self, Session};
-use tdm::state::State;
+use tdm::state::{self, State};
 use tdm::users::{self, User};
 
 // ───────────────────────────── Theme ─────────────────────────────
@@ -685,6 +685,11 @@ impl Ui {
             }
             Event::Started => {
                 self.clear_watchdog();
+                // greetd has accepted the sign-in and is starting the desktop.
+                // Leave the marker the crash supervisor reads, so it stands
+                // down instead of starting another greeter on a seat greetd
+                // has already taken.
+                let _ = state::mark_signed_in(&State::path());
                 set_status(
                     &self.status,
                     "Welcome to Tom OS — starting your desktop…",
