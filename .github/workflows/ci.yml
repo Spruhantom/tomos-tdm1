@@ -263,6 +263,23 @@ jobs:
       - name: The right code signs in, a stale, wrong or reused one does not
         run: sudo TDM_CLI=$PWD/artifact/tdm-x86_64-linux/tdm scripts/pam-test.sh
 
+  nss:
+    # Which accounts exist, and where they come from, is decided by NSS, so a
+    # stub `getent` on PATH is how the real lookup runs on a machine with no
+    # domain: the unit tests only hand the code text that looks like its
+    # output, and the picker, `tdm check` and `tdm 2fa` all go through it.
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: tdm-x86_64-linux, path: artifact }
+      - name: A stub getent in place of a directory
+        run: |
+          tar -xzf artifact/tdm-x86_64-linux.tar.gz -C artifact
+          artifact/tdm-x86_64-linux/tdm --version
+          TDM_CLI=$PWD/artifact/tdm-x86_64-linux/tdm scripts/nss-test.sh
+
   from-source:
     # Ubuntu 24.04's own Rust is too old, so this also tests the rustup fallback
     runs-on: ubuntu-24.04
