@@ -12,7 +12,7 @@
 #
 # Tunables (environment): TDM_GREETER, TDM_CAGE, TDM_STATE, TDM_FAST_FAIL,
 # TDM_FAILS_BEFORE_SAFE, TDM_FAILS_BEFORE_SLOW, TDM_FAILS_BEFORE_X11, TDM_DELAY,
-# TDM_DELAY_SAFE, TDM_DELAY_SLOW.
+# TDM_DELAY_SAFE, TDM_DELAY_SLOW, TDM_TIMINGS.
 set -u
 
 GREETER=${TDM_GREETER:-/usr/bin/tdm-greeter}
@@ -38,6 +38,19 @@ RECOVERY="If the login screen keeps failing: press Ctrl+Alt+F2, log in, and run 
 
 log() { printf 'tdm-session: %s\n' "$*" >&2; }
 
+# With TDM_TIMINGS=1 every step of the login path is stamped with the number of
+# milliseconds since this script started, on stderr (greetd keeps that in the
+# journal). The greeter stamps its own steps when the same variable is set, so
+# "signing in feels slow" is answered with numbers rather than guesses.
+TIMINGS=${TDM_TIMINGS:-0}
+t0=$(date +%s%3N 2>/dev/null) || t0=""
+case "$t0" in '' | *[!0-9]*) TIMINGS=0 ;; esac
+
+timing() {
+  [ "$TIMINGS" = 1 ] || return 0
+  printf 'tdm-session: timing %s %sms\n' "$1" "$(( $(date +%s%3N) - t0 ))" >&2
+}
+
 # greetd ends us when a login succeeds or the service is restarted; that is not
 # a reason to complain or to linger. The kiosk runs as a background job (see
 # run_cage and run_x11) so this trap fires the instant the signal arrives: a
@@ -56,6 +69,7 @@ fi
 
 # A marker left behind by an earlier sign-in must not end this login screen.
 rm -f "$HANDOVER" 2>/dev/null || true
+timing "ready to start the login screen"
 
 # Accessibility: the greetd command switches GTK's at-spi bridge off for
 # speed, and at-spi needs a session bus. With `accessibility = true` the whole
@@ -179,6 +193,7 @@ while :; do
   fi
 
   started=$(date +%s)
+  timing "starting the greeter (stage $stage)"
   if [ "$stage" -ge 3 ]; then
     if [ -n "$LOG" ]; then
       run_x11 "$extra" 2>>"$LOG"
@@ -192,6 +207,7 @@ while :; do
   fi
   status=$?
   elapsed=$(( $(date +%s) - started ))
+  timing "the kiosk exited with status $status"
 
   # greetd accepted a sign-in: the greeter wrote the marker and let go. This
   # login screen is finished, not crashed, so do not start another one - a
@@ -200,6 +216,7 @@ while :; do
   # greetd waited for it before starting the desktop.
   if [ -e "$HANDOVER" ]; then
     rm -f "$HANDOVER" 2>/dev/null || true
+    timing "the sign-in was accepted"
     log "the sign-in was accepted; standing down"
     exit 0
   fi

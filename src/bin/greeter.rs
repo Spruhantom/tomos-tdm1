@@ -17,6 +17,24 @@ use tdm::session::{self, Session};
 use tdm::state::{self, State};
 use tdm::users::{self, User};
 
+// ──────────────────────── Login-path timings ────────────────────────
+
+static TIMING_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// With `TDM_TIMINGS=1`, note one step of the login path on stderr: the
+/// supervisor keeps that in `greeter.log`, beside its own `timing` lines, so
+/// "signing in feels slow" is answered with numbers instead of guesses.
+fn timing(label: &str) {
+    if std::env::var_os("TDM_TIMINGS").is_none() {
+        return;
+    }
+    let start = TIMING_START.get_or_init(Instant::now);
+    eprintln!(
+        "tdm-greeter: timing {label} {}ms",
+        start.elapsed().as_millis()
+    );
+}
+
 // ───────────────────────────── Theme ─────────────────────────────
 
 struct Palette {
@@ -440,6 +458,41 @@ fn set_status(status: &gtk::Label, text: &str, kind: &str) {
     }
 }
 
+/// How one account reads in the picker.
+fn user_label(user: &User) -> String {
+    if user.display_name == user.name {
+        format!("\u{f007}  {}", user.name)
+    } else {
+        format!("\u{f007}  {} ({})", user.display_name, user.name)
+    }
+}
+
+/// The picker's last row: a name the list does not show can be typed instead.
+const OTHER_USER: &str = "\u{f234}  Other user…";
+
+/// Add the accounts the directory reported to a picker that is already drawn.
+///
+/// The local accounts are the rows above "Other user…", so the new ones go
+/// where that row was and it moves back to the end: every index the rest of the
+/// screen holds (`Ui::users`, the remembered selection) keeps its meaning.
+fn add_directory_users(ui: &Ui, model: &gtk::StringList, arrived: &[User]) {
+    if arrived.is_empty() {
+        return;
+    }
+    let other = model.n_items().saturating_sub(1);
+    let other_was_selected = ui.user_dropdown.selected() == other;
+    model.splice(other, 1, &[]);
+    let labels: Vec<String> = arrived.iter().map(user_label).collect();
+    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    model.splice(other, 0, &refs);
+    model.append(OTHER_USER);
+    ui.users.borrow_mut().extend_from_slice(arrived);
+    if other_was_selected {
+        ui.user_dropdown.set_selected(model.n_items() - 1);
+    }
+    timing("directory accounts added to the picker");
+}
+
 /// The account a sign-in would use: a typed name wins over the picker, because
 /// typing one is the deliberate act. A directory account that is not listed is
 /// reached exactly this way.
@@ -468,7 +521,9 @@ struct Ui {
     signin: gtk::Button,
     cancel: gtk::Button,
     status: gtk::Label,
-    users: Vec<User>,
+    /// The rows above "Other user…", in the picker's order. A `RefCell` because
+    /// accounts only the directory knows are added after the screen is up.
+    users: RefCell<Vec<User>>,
     sessions: Vec<Session>,
     config: Config,
     busy: Cell<bool>,
@@ -485,17 +540,19 @@ struct Ui {
 impl Ui {
     fn selected_username(&self) -> String {
         let idx = self.user_dropdown.selected() as usize;
+        let users = self.users.borrow();
         chosen_username(
             self.config.show_users,
-            self.users.get(idx),
+            users.get(idx),
             &self.username.text(),
         )
     }
 
     fn other_user_selected(&self) -> bool {
+        let users = self.users.borrow();
         !self.config.show_users
-            || self.users.is_empty()
-            || self.user_dropdown.selected() as usize >= self.users.len()
+            || users.is_empty()
+            || self.user_dropdown.selected() as usize >= users.len()
     }
 
     fn set_busy(&self, busy: bool) {
@@ -584,6 +641,7 @@ impl Ui {
         set_status(&self.status, t("Signing in…"), "busy");
         let events = self.event_tx.clone();
         thread::spawn(move || greetd::login(&socket, request, &events, &reply_rx));
+        timing("password sent to greetd");
     }
 
     fn cancel_login(&self) {
@@ -634,6 +692,7 @@ impl Ui {
             }
             Event::Info(message) => set_status(&self.status, &message, "busy"),
             Event::Starting => {
+                timing("greetd accepted the password");
                 // greetd accepted the password and is starting the desktop.
                 // Record the attempt, so that a greeter start instead of a
                 // desktop can be reported as a failure next time.
@@ -684,6 +743,7 @@ impl Ui {
                 *self.watchdog.borrow_mut() = Some(id);
             }
             Event::Started => {
+                timing("greetd started the desktop");
                 self.clear_watchdog();
                 // greetd has accepted the sign-in and is starting the desktop.
                 // Leave the marker the crash supervisor reads, so it stands
@@ -929,25 +989,22 @@ fn build(app: &gtk::Application, safe: bool) {
         card.append(&subtitle);
     }
 
-    // User picker
+    // User picker. The local file alone is drawn here: asking the directory
+    // first would hold the whole screen for as long as `getent` may take
+    // (users::LOOKUP_TIMEOUT), and the accounts it adds are filled in below
+    // once its answer arrives.
+    let local_passwd = users::local_passwd();
     let users_list = if config.show_users {
-        users::discover_users()
+        users::parse_passwd(&local_passwd)
     } else {
         Vec::new()
     };
-    let mut user_labels: Vec<String> = users_list
-        .iter()
-        .map(|u| {
-            if u.display_name == u.name {
-                format!("\u{f007}  {}", u.name)
-            } else {
-                format!("\u{f007}  {} ({})", u.display_name, u.name)
-            }
-        })
-        .collect();
-    user_labels.push("\u{f234}  Other user…".to_owned());
+    timing("local accounts listed");
+    let mut user_labels: Vec<String> = users_list.iter().map(user_label).collect();
+    user_labels.push(OTHER_USER.to_owned());
     let refs: Vec<&str> = user_labels.iter().map(String::as_str).collect();
-    let user_dropdown = gtk::DropDown::from_strings(&refs);
+    let user_model = gtk::StringList::new(&refs);
+    let user_dropdown = gtk::DropDown::builder().model(&user_model).build();
     let username = gtk::Entry::builder()
         .placeholder_text("username")
         .hexpand(true)
@@ -968,7 +1025,11 @@ fn build(app: &gtk::Application, safe: bool) {
         user_dropdown.set_selected(users_list.len() as u32);
         username.set_text(name);
     }
-    let show_picker = config.show_users && !users_list.is_empty();
+    // A machine whose accounts are all the directory's has no local list yet.
+    // Keep the picker there, so the answer that arrives a moment later has
+    // somewhere to go instead of leaving only the typed-name field.
+    let show_picker =
+        config.show_users && (!users_list.is_empty() || users::Directory::state().configured());
     let user_label_target: gtk::Widget = if show_picker {
         user_dropdown.clone().upcast()
     } else {
@@ -1176,7 +1237,7 @@ fn build(app: &gtk::Application, safe: bool) {
         signin,
         cancel,
         status,
-        users: users_list,
+        users: RefCell::new(users_list),
         sessions,
         config,
         busy: Cell::new(false),
@@ -1187,6 +1248,31 @@ fn build(app: &gtk::Application, safe: bool) {
         power_buttons,
         watchdog: RefCell::new(None),
     });
+
+    // Ask the directory in the background and add what only it knows when the
+    // answer comes. Waiting for it here would put a directory that has stopped
+    // answering back in front of the login screen.
+    if ui.config.show_users {
+        let (directory_tx, directory_rx) = mpsc::channel();
+        let local = local_passwd.clone();
+        thread::spawn(move || {
+            let found = users::directory_users(users::nss_passwd().as_deref(), &local);
+            let _ = directory_tx.send(found);
+        });
+        let ui2 = Rc::downgrade(&ui);
+        let model = user_model.clone();
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            let arrived = match directory_rx.try_recv() {
+                Ok(found) => found,
+                Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => return glib::ControlFlow::Break,
+            };
+            if let Some(ui) = ui2.upgrade() {
+                add_directory_users(&ui, &model, &arrived);
+            }
+            glib::ControlFlow::Break
+        });
+    }
 
     // The username entry stays visible under the picker, so an account the list
     // does not show can just be typed. Choosing from the list clears it: then
@@ -1211,7 +1297,7 @@ fn build(app: &gtk::Application, safe: bool) {
         let ui2 = ui.clone();
         ui.username.connect_changed(move |_| {
             let typed = !ui2.username.text().trim().is_empty();
-            let other = ui2.users.len() as u32;
+            let other = ui2.users.borrow().len() as u32;
             if typed && ui2.config.show_users && ui2.user_dropdown.selected() != other {
                 ui2.user_dropdown.set_selected(other);
             }
@@ -1311,6 +1397,8 @@ fn build(app: &gtk::Application, safe: bool) {
     // first commit crashes cage 0.2.x / wlroots 0.19
     // (wlr_xdg_surface_schedule_configure: surface->initialized assertion).
     // Under cage the window is already fullscreen, so this is cosmetic there.
+    window.connect_map(|_| timing("window mapped"));
+
     if std::env::var_os("TDM_WINDOWED").is_none() {
         window.connect_map(|w| {
             let w = w.clone();
@@ -1329,6 +1417,7 @@ fn print_line(text: &str) {
 }
 
 fn main() -> glib::ExitCode {
+    timing("process started");
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         print_line(&format!("tdm-greeter {}", tdm::VERSION));

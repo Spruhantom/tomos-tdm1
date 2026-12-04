@@ -35,11 +35,14 @@ jobs:
           printf 'theme = light\ncss = %s/ci.css\nbrand = CI\n' "$PWD" > ci.conf
           printf '.tdm-title { color: #39ff14; }\n' > ci.css
           TDM_CONFIG=$PWD/ci.conf TDM_STATE=/tmp/tdm-state TDM_WINDOWED=1 GSK_RENDERER=cairo \
+          TDM_TIMINGS=1 \
             timeout 8 xvfb-run -a ./target/release/tdm-greeter > greeter.log 2>&1 || code=$?
           cat greeter.log
           # timeout (124) means it was still running happily after 8 seconds
           [ "${code:-0}" = 124 ] || { echo "greeter exited early with ${code:-0}"; exit 1; }
           ! grep -q 'custom CSS' greeter.log
+          # TDM_TIMINGS=1 must actually stamp the login path.
+          grep -q 'timing window mapped' greeter.log
       - name: The login screen's behaviour on a virtual screen
         # Blanking and wake-on-input are checked by measuring screenshots of
         # the virtual screen; the status label and each power button's state
@@ -85,6 +88,26 @@ jobs:
           grep -q 'the sign-in was accepted' handover.log
           test "$(grep -c 'starting the greeter' "$work/state/greeter.log")" = 1
           test ! -e "$work/state/signed-in"
+
+          # The seat is gone the moment greetd takes it, so the marker has to
+          # end the supervisor as soon as the kiosk returns. Checking it after
+          # a restart delay would put those seconds back into every sign-in;
+          # the 5s delay here is what that regression would cost.
+          mkdir -p "$work/slow"
+          printf '#!/bin/sh\n: > "%s/slow/signed-in"\nsleep 1\nexit 1\n' "$work" > "$work/slow-cage"
+          chmod +x "$work/slow-cage"
+          began=$(date +%s%3N)
+          TDM_CAGE=$work/slow-cage TDM_GREETER=/bin/true TDM_STATE=$work/slow TDM_TIMINGS=1 \
+          TDM_DELAY=5 TDM_DELAY_SAFE=5 TDM_DELAY_SLOW=5 \
+            timeout 10 ./data/tdm-session 2> slow.log
+          took=$(( $(date +%s%3N) - began ))
+          cat slow.log
+          grep -q 'the sign-in was accepted' slow.log
+          grep -q 'timing the kiosk exited' slow.log
+          test "$took" -lt 3000 || {
+            echo "standing down took ${took}ms for a 1s kiosk: it waited instead of standing down"
+            exit 1
+          }
           # A marker left by an earlier sign-in must not end a fresh screen.
           mkdir -p "$work/stale"
           : > "$work/stale/signed-in"
