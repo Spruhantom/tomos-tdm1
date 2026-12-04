@@ -140,6 +140,7 @@ run_cage() {
   # shellcheck disable=SC2086  # $1 is a deliberate flag list
   if [ "$accessibility" = 1 ] && command -v dbus-run-session >/dev/null 2>&1; then
     # orca has to share the greeter's session bus, and must not outlive it.
+    # shellcheck disable=SC2016  # this runs in the inner sh; $@ is its arguments
     start_kiosk env -u NO_AT_BRIDGE GTK_A11Y=atspi dbus-run-session -- sh -c '
       have_reader=0
       if command -v orca >/dev/null 2>&1; then
