@@ -37,8 +37,13 @@ RECOVERY="If the login screen keeps failing: press Ctrl+Alt+F2, log in, and run 
 log() { printf 'tdm-session: %s\n' "$*" >&2; }
 
 # greetd ends us when a login succeeds or the service is restarted; that is not
-# a reason to complain or to linger.
-trap 'exit 0' TERM INT HUP
+# a reason to complain or to linger. The kiosk runs as a background job (see
+# run_cage and run_x11) so this trap fires the instant the signal arrives: a
+# shell only runs a trap once its foreground command has returned, and greetd
+# waits for this script to go before starting the desktop, so a foreground cage
+# turned every login into a fixed wait for the greeter to be given up on.
+child_pid=""
+trap 'if [ -n "$child_pid" ]; then kill -TERM "$child_pid" 2>/dev/null; fi; exit 0' TERM INT HUP
 
 # The subshell matters: a failed redirection on the `:` special builtin makes
 # dash exit the whole script, which would take the login screen down with it.
@@ -94,13 +99,21 @@ run_cage() {
       status=$?
       [ "$have_reader" = 1 ] && kill "$reader" 2>/dev/null
       exit $status
-    ' sh "$CAGE" -s -m ${OUTPUT:-last} -- "$GREETER" $1
+    ' sh "$CAGE" -s -m ${OUTPUT:-last} -- "$GREETER" $1 &
+    child_pid=$!
+    wait "$child_pid"; status=$?
+    child_pid=""
+    return "$status"
   else
     if [ "$accessibility" = 1 ]; then
       log "dbus-run-session is missing; accessibility stays off"
       accessibility=0
     fi
-    "$CAGE" -s -m ${OUTPUT:-last} -- "$GREETER" $1
+    "$CAGE" -s -m ${OUTPUT:-last} -- "$GREETER" $1 &
+    child_pid=$!
+    wait "$child_pid"; status=$?
+    child_pid=""
+    return "$status"
   fi
 }
 
@@ -112,7 +125,11 @@ run_x11() {
     return 127
   fi
   # shellcheck disable=SC2086  # $1 is a deliberate flag list
-  xinit "$GREETER" $1
+  xinit "$GREETER" $1 &
+  child_pid=$!
+  wait "$child_pid"; status=$?
+  child_pid=""
+  return "$status"
 }
 
 fails=0
