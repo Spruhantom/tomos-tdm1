@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
+use crate::users;
+
 /// Per-user secret file, as written by `google-authenticator`.
 pub const SECRET_FILE: &str = ".google_authenticator";
 /// The PAM service greetd asks when someone signs in at the login screen.
@@ -239,13 +241,10 @@ pub fn scan_within(nss: Option<&str>, local: &str, limit: Duration) -> Scan {
         Some(text) if !text.trim().is_empty() => text,
         _ => local,
     };
-    let local_names: Vec<String> = local
-        .lines()
-        .filter_map(|line| line.split(':').next().map(str::to_owned))
-        .collect();
     let found = Arc::new(Mutex::new(Scan::default()));
     let store = Arc::clone(&found);
     let sources = sources.to_owned();
+    let local = local.to_owned();
     let (finished, done) = mpsc::channel();
     std::thread::spawn(move || {
         let mut seen: Vec<String> = Vec::new();
@@ -266,7 +265,9 @@ pub fn scan_within(nss: Option<&str>, local: &str, limit: Duration) -> Scan {
             if secret_path(home).is_file() {
                 found.enrolled.push(Enrolled {
                     name: name.to_owned(),
-                    directory: !local_names.iter().any(|local| local == name),
+                    // The same rule the picker uses, so the two views of an
+                    // account cannot drift apart.
+                    directory: !users::local_account(&local, name),
                 });
             } else if matches!(
                 std::fs::read_dir(home),
