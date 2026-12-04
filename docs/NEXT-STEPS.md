@@ -27,19 +27,23 @@ Verify: log out to the greeter, press Ctrl+Alt+Delete, type a name, then read
 elevation prompt has timed out three times, so this needs the machine owner's
 approval or their own shell.
 
-## 2. Make `tdm-greeter --check` prove the greeter can write its own state
+## 2. Make `tdm-greeter --check` prove the greeter can write its own state — done
 
-The preflight checks CSS, sessions and icons, but not whether the greeter account
-can create `/var/lib/tdm/signed-in` and `/var/lib/tdm/state`. That is exactly the
-failure class behind #29/#32: a marker write that fails looks like a crash, and a
-state write that fails silently loses the remembered user. It would also catch a
-root-owned `/var/lib/tdm` left by an older release, a read-only `/var`, tmpfiles
-not applied, or an SELinux/AppArmor denial.
+A marker write that fails looks like a crash, and a state write that fails
+silently loses the remembered user — the failure class behind #29/#32, and the
+same one a root-owned `/var/lib/tdm` from an older release, a read-only `/var`,
+unapplied tmpfiles or an LSM denial produces.
 
-The subtlety: the installer runs `--check` as root, so a write probe has to run as
-the greeter user (`runuser -u _greetd`), or check owner and mode rather than
-attempting the write. Cheap, and it turns a silent privilege problem into a FAIL
-line before the machine depends on it.
+`--check` now resolves the account greetd starts the greeter as (the `user` line
+in `/etc/greetd/config.toml`, then `_greetd`/`greeter`/`greetd`) and proves the
+write. As root — which is how the installer runs it — it does the probe through
+`runuser`, because root can write anywhere and would pass the very setup this is
+meant to catch; when the calling user *is* the greeter it probes directly; and
+when it can act as neither (a plain user running `--check`) it judges ownership
+and mode instead, saying so. An explicit `TDM_STATE` makes the calling account
+the expected writer, since that is a local run rather than the system's greeter.
+A missing directory, or one the greeter cannot write, is a FAIL before the
+machine depends on it; an unresolvable greeter account is only a warning.
 
 ## 3. Shellcheck the supervisor, not just the installer — done
 

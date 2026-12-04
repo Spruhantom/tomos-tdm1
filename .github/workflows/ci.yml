@@ -56,14 +56,22 @@ jobs:
 
       - name: Check the login screen configuration
         run: |
-          mkdir -p ci-sessions/wayland-sessions
+          mkdir -p ci-sessions/wayland-sessions ci-state
           printf '[Desktop Entry]\nName=CI Desktop\nExec=true\nType=Application\n' > ci-sessions/wayland-sessions/ci.desktop
           printf 'theme = light\ncss = %s/ci.css\nsession_dirs = %s/ci-sessions\n' "$PWD" "$PWD" > ci-check.conf
-          TDM_CONFIG=$PWD/ci-check.conf ./target/release/tdm-greeter --check
+          TDM_STATE=$PWD/ci-state/state TDM_CONFIG=$PWD/ci-check.conf ./target/release/tdm-greeter --check
           # A missing stylesheet must block the install, not slip through.
           printf 'css = %s/nope.css\nsession_dirs = %s/ci-sessions\n' "$PWD" "$PWD" > ci-broken.conf
-          if TDM_CONFIG=$PWD/ci-broken.conf ./target/release/tdm-greeter --check; then
+          if TDM_STATE=$PWD/ci-state/state TDM_CONFIG=$PWD/ci-broken.conf ./target/release/tdm-greeter --check; then
             echo "--check accepted a missing CSS file"; exit 1
+          fi
+          # So must a state directory the greeter cannot write: that is the
+          # marker and remembered-user write, and failing it silently costs
+          # every sign-in its timing.
+          mkdir -p ci-state/readonly
+          chmod 500 ci-state/readonly
+          if TDM_STATE=$PWD/ci-state/readonly/state TDM_CONFIG=$PWD/ci-check.conf ./target/release/tdm-greeter --check; then
+            echo "--check accepted a state directory the greeter cannot write"; exit 1
           fi
       - name: The supervisor keeps a login screen through a crash loop
         run: |
