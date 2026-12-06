@@ -257,8 +257,8 @@ mod tests {
         let base = fixture(
             "shared",
             &[
-                ("greetd", "@include common-auth\\n@include common-auth\\n"),
-                ("common-auth", "auth required pam_sss.so\\n"),
+                ("greetd", "@include common-auth\n@include common-auth\n"),
+                ("common-auth", "auth required pam_sss.so\n"),
             ],
         );
         let stack = entries(&base, "greetd");
