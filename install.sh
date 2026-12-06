@@ -382,11 +382,21 @@ if [ "$ENABLE" = 1 ]; then
         esac
       fi
     done
-    if [ -n "$previous" ]; then
-      printf '%s' "$previous" | as_root tee "$STATE_DIR/previous-dms" >/dev/null
-    else
-      as_root rm -f "$STATE_DIR/previous-dms"
-    fi
+    greetd_state=$(systemctl is-enabled greetd.service 2>/dev/null || true)
+    # On an upgrade/reinstall TDM is already the default. Preserve the
+    # original rollback list instead of replacing it with an empty snapshot.
+    case "$greetd_state" in
+      enabled|enabled-runtime|linked|linked-runtime|alias)
+        info "TDM is already enabled; keeping the original rollback record"
+        ;;
+      *)
+        if [ -n "$previous" ]; then
+          printf '%s' "$previous" | as_root tee "$STATE_DIR/previous-dms" >/dev/null
+        else
+          as_root rm -f "$STATE_DIR/previous-dms"
+        fi
+        ;;
+    esac
     if ask "Use TDM as your login screen from the next boot?"; then
       for unit in $dm_units; do
         [ "$unit" = greetd.service ] && continue
