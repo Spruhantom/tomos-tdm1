@@ -43,8 +43,8 @@ struct Walker {
 
 impl Walker {
     fn walk(&mut self, base: &Path, service: &str, depth: usize) {
-        // Depth and a visited list: a stack that includes itself is a mistake
-        // in a configuration file, not a reason for `tdm check` to hang.
+        // Depth and the active include chain: a stack that includes itself is
+        // a configuration mistake, not a reason for `tdm check` to hang.
         if depth > 8 || self.active.iter().any(|active| active == service) {
             return;
         }
