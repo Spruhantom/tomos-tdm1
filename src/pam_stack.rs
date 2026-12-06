@@ -250,7 +250,6 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
-
     #[test]
     fn a_shared_include_is_traversed_each_time_it_appears() {
         // PAM include directives execute the referenced stack each time.
@@ -264,7 +263,10 @@ mod tests {
         );
         let stack = entries(&base, "greetd");
         assert_eq!(
-            stack.iter().filter(|entry| entry.module == "pam_sss.so").count(),
+            stack
+                .iter()
+                .filter(|entry| entry.module == "pam_sss.so")
+                .count(),
             2
         );
         std::fs::remove_dir_all(&base).unwrap();
