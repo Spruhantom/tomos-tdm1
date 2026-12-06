@@ -24,7 +24,7 @@ pub struct Entry {
 /// The lines of `service`, following the files it includes.
 pub fn entries(base: &Path, service: &str) -> Vec<Entry> {
     let mut walker = Walker {
-        seen: Vec::new(),
+        active: Vec::new(),
         entries: Vec::new(),
     };
     walker.walk(base, service, 0);
@@ -37,21 +37,24 @@ pub fn greetd_entries() -> Vec<Entry> {
 }
 
 struct Walker {
-    seen: Vec<String>,
+    active: Vec<String>,
     entries: Vec<Entry>,
 }
 
 impl Walker {
     fn walk(&mut self, base: &Path, service: &str, depth: usize) {
-        // Depth and a visited list: a stack that includes itself is a mistake
-        // in a configuration file, not a reason for `tdm check` to hang.
-        if depth > 8 || self.seen.iter().any(|seen| seen == service) {
+        // Depth and the active include chain: a stack that includes itself is
+        // a configuration mistake, not a reason for `tdm check` to hang.
+        if depth > 8 || self.active.iter().any(|active| active == service) {
             return;
         }
-        self.seen.push(service.to_owned());
+        self.active.push(service.to_owned());
         let text = match std::fs::read_to_string(base.join(service)) {
             Ok(text) => text,
-            Err(_) => return,
+            Err(_) => {
+                self.active.pop();
+                return;
+            }
         };
         for line in text.lines() {
             let line = line.trim();
@@ -77,6 +80,7 @@ impl Walker {
                 module: module.to_owned(),
             });
         }
+        self.active.pop();
     }
 }
 
@@ -243,6 +247,28 @@ mod tests {
         assert!(entries(&base, "greetd").is_empty());
         // A missing service file is an empty stack, not a panic.
         assert!(entries(&base, "no-such-service").is_empty());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_shared_include_is_traversed_each_time_it_appears() {
+        // PAM include directives execute the referenced stack each time.
+        // A global visited set would incorrectly suppress the second run.
+        let base = fixture(
+            "shared",
+            &[
+                ("greetd", "@include common-auth\n@include common-auth\n"),
+                ("common-auth", "auth required pam_sss.so\n"),
+            ],
+        );
+        let stack = entries(&base, "greetd");
+        assert_eq!(
+            stack
+                .iter()
+                .filter(|entry| entry.module == "pam_sss.so")
+                .count(),
+            2
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 
