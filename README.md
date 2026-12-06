@@ -32,6 +32,14 @@ curl -fsSL https://raw.githubusercontent.com/Spruhantom/tomos-tdm1/main/install.
 curl -fsSL https://raw.githubusercontent.com/Spruhantom/tomos-tdm1/main/install.sh | bash -s -- --uninstall    # remove
 ```
 
+### Before switching your login screen
+
+The installer requests administrator privileges with `sudo` when needed. It runs a TDM greeter pre-flight check before offering to make TDM the default, and **does not switch automatically unless you confirm**. The switch disables enabled GDM/GDM3, SDDM, LightDM, LXDM, XDM, LY and emptty services, then enables `greetd.service`. It does not terminate your current desktop session; reboot to see TDM.
+
+- Use `--no-enable` to install TDM without changing your current login screen.
+- Use `--yes` only when you deliberately want to skip the confirmation prompt and switch automatically.
+- If the new login screen does not work, use a text console (`Ctrl+Alt+F2`) and run `curl -fsSL https://raw.githubusercontent.com/Spruhantom/tomos-tdm1/main/install.sh | bash -s -- --uninstall` to restore the previously enabled display manager. The installer records that choice for rollback.
+
 `--uninstall` disables greetd and re-enables every display-manager service that was enabled before the switch (for example GDM, SDDM or ly), restores the files it backed up and removes TDM. Your settings in `/etc/tdm` are kept.
 
 ### Supported systems
