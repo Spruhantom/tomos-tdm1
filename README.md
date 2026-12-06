@@ -21,7 +21,7 @@ The installer:
 1. Installs greetd, cage and GTK 4 with your package manager.
 2. Downloads the prebuilt TDM, checks its SHA-256 and makes sure it runs on your system. If it can't run (another CPU type, or an older system), it builds TDM from source instead.
 3. Installs TDM and sets greetd up to use it. It backs up your existing `/etc/greetd/config.toml` and keeps your `/etc/tdm/greeter.conf` if you already have one.
-4. Asks before making TDM your login screen. The change takes effect at the next boot, so your current session isn't touched.
+4. Checks that the greeter starts, then asks before switching. It disables enabled competing GDM/GDM3, SDDM, LightDM, LXDM, XDM, LY and emptty services, enables greetd as the default, and records previously enabled managers for rollback. The change takes effect at the next boot; your current session isn't stopped.
 
 Options go after `bash -s --`:
 
@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/Spruhantom/tomos-tdm1/main/install.
 curl -fsSL https://raw.githubusercontent.com/Spruhantom/tomos-tdm1/main/install.sh | bash -s -- --uninstall    # remove
 ```
 
-`--uninstall` switches back to the login screen you had before (for example GDM, SDDM or ly), restores the files it backed up and removes TDM. Your settings in `/etc/tdm` are kept.
+`--uninstall` disables greetd and re-enables every display-manager service that was enabled before the switch (for example GDM, SDDM or ly), restores the files it backed up and removes TDM. Your settings in `/etc/tdm` are kept.
 
 ### Supported systems
 
