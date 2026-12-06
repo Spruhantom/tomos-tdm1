@@ -123,17 +123,22 @@ build_pkgs() {
 if [ "$ACTION" = uninstall ]; then
   step "Removing TDM"
   if has_systemd; then
-    prev=$(as_root cat "$STATE_DIR/previous-dm" 2>/dev/null || true)
-    if [ -n "$prev" ] && [ "$prev" != greetd.service ]; then
-      as_root systemctl disable greetd.service >/dev/null 2>&1 || true
+    prevs=$(as_root cat "$STATE_DIR/previous-dms" 2>/dev/null || as_root cat "$STATE_DIR/previous-dm" 2>/dev/null || true)
+    as_root systemctl disable greetd.service >/dev/null 2>&1 || true
+    restored=0
+    while IFS= read -r prev; do
+      [ -n "$prev" ] || continue
+      [ "$prev" = greetd.service ] && continue
       if as_root systemctl enable --force "$prev" >/dev/null 2>&1; then
-        info "Login screen switched back to $prev (next boot)"
+        info "Restored $prev (next boot)"
+        restored=1
       else
-        warn "could not re-enable $prev - enable your login screen with: sudo systemctl enable --force <name>.service"
+        warn "could not re-enable $prev"
       fi
-    elif [ -z "$prev" ]; then
-      warn "no previous login screen recorded; greetd is left enabled"
-    fi
+    done <<EOF_PREV
+$prevs
+EOF_PREV
+    [ "$restored" = 1 ] || warn "no previous enabled display manager was recorded; enable your preferred one manually"
   fi
   if as_root test -f "$MANIFEST"; then
     as_root cat "$MANIFEST" | while read -r f; do
@@ -362,17 +367,52 @@ fi
 # ---------------------------------------------------------------- enable
 if [ "$ENABLE" = 1 ]; then
   if has_systemd; then
-    cur=$(basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null || true)")
-    [ "$cur" = display-manager.service ] && cur=""
-    if [ "$cur" = greetd.service ]; then
-      info "greetd is already your login screen - TDM will show at the next login"
-    elif ask "Use TDM as your login screen from the next boot?${cur:+ (replaces $cur)}"; then
-      as_root sh -c "printf '%s\n' '${cur:-}' > '$STATE_DIR/previous-dm'"
-      if [ -n "$cur" ]; then as_root systemctl disable "$cur" >/dev/null 2>&1 || true; fi
+    # Record enabled display managers so uninstall can restore the previous setup.
+    # Disabling does not stop the current graphical session; the switch applies next boot.
+    dm_units="gdm.service gdm3.service sddm.service lightdm.service lxdm.service xdm.service ly.service emptty.service greetd.service"
+    previous=""
+    for unit in $dm_units; do
+      if systemctl list-unit-files --type=service --no-legend "$unit" 2>/dev/null | grep -q "$unit"; then
+        state=$(systemctl is-enabled "$unit" 2>/dev/null || true)
+        case "$state" in
+          enabled|enabled-runtime|linked|linked-runtime|alias)
+            [ "$unit" = greetd.service ] || previous="$previous$unit
+"
+            ;;
+        esac
+      fi
+    done
+    greetd_state=$(systemctl is-enabled greetd.service 2>/dev/null || true)
+    # On an upgrade/reinstall TDM is already the default. Preserve the
+    # original rollback list instead of replacing it with an empty snapshot.
+    case "$greetd_state" in
+      enabled|enabled-runtime|linked|linked-runtime|alias)
+        info "TDM is already enabled; keeping the original rollback record"
+        ;;
+      *)
+        if [ -n "$previous" ]; then
+          printf '%s' "$previous" | as_root tee "$STATE_DIR/previous-dms" >/dev/null
+        else
+          as_root rm -f "$STATE_DIR/previous-dms"
+        fi
+        ;;
+    esac
+    if ask "Use TDM as your login screen from the next boot?"; then
+      for unit in $dm_units; do
+        [ "$unit" = greetd.service ] && continue
+        if systemctl list-unit-files --type=service --no-legend "$unit" 2>/dev/null | grep -q "$unit"; then
+          state=$(systemctl is-enabled "$unit" 2>/dev/null || true)
+          case "$state" in
+            enabled|enabled-runtime|linked|linked-runtime|alias)
+              as_root systemctl disable "$unit" >/dev/null 2>&1 || warn "could not disable $unit"
+              ;;
+          esac
+        fi
+      done
       as_root systemctl enable --force greetd.service >/dev/null 2>&1 || die "could not enable greetd.service"
-      ok "TDM will be your login screen after a reboot${cur:+ (was $cur)}"
+      ok "TDM is the default login manager after reboot; competing enabled display managers were disabled"
     else
-      info "Kept your current login screen. Switch later with: sudo systemctl enable --force greetd.service"
+      info "Kept your current login screen. TDM remains installed but is not enabled."
     fi
   else
     warn "systemd is not running here, so the login screen was not switched"
